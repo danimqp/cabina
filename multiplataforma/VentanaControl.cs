@@ -1242,6 +1242,24 @@ public sealed class VentanaControl : Window
             {
                 if (Launcher != null) await Launcher.LaunchUriAsync(new Uri(pieza.Ruta));
             }));
+            var subtitulosYt = new MenuItem { Header = "Subtítulos de YouTube" };
+            void Idioma(string texto, string? valor)
+            {
+                var marca = pieza.SubtitulosYouTube == valor ? "✓  " : "     ";
+                subtitulosYt.Items.Add(Entrada(marca + texto, () => motor.FijarSubtitulosYouTube(pieza, valor)));
+            }
+            Idioma("Apagados", null);
+            Idioma("Los que traiga el vídeo", "auto");
+            foreach (var (codigoIdioma, nombreIdioma) in YouTube.Idiomas) Idioma(nombreIdioma, codigoIdioma);
+            var propio = pieza.SubtitulosYouTube is { } actual && actual != "auto" && YouTube.Idiomas.All(i => i.Codigo != actual);
+            subtitulosYt.Items.Add(Entrada((propio ? "✓  " : "     ") + "Otro idioma…" + (propio ? $" ({pieza.SubtitulosYouTube})" : ""), async () =>
+            {
+                var codigo = await Dialogos.PedirTexto(this, "Código del idioma (por ejemplo de, it, pt-BR)", propio ? pieza.SubtitulosYouTube! : "");
+                if (codigo == null) return;
+                if (YouTube.IdiomaValido(codigo) is { } valido) motor.FijarSubtitulosYouTube(pieza, valido);
+                else motor.Aviso = "Ese código de idioma no es válido. Usa dos letras, como «de» para alemán o «it» para italiano.";
+            }));
+            menu.Items.Add(subtitulosYt);
         }
         if (pieza.EsReproducible)
         {
@@ -1512,6 +1530,7 @@ public sealed class VentanaControl : Window
                 break;
             case TipoPieza.YouTube:
                 texto = "YouTube · " + (pieza.Duracion is { } dy ? Formatos.Tiempo(dy) : "--:--") + " · necesita internet";
+                if (pieza.SubtitulosYouTube != null) texto += " · subt. " + YouTube.NombreDeSubtitulos(pieza.SubtitulosYouTube);
                 if (problema != null) texto += " · " + problema.Texto;
                 if (pieza.Inicio != null || pieza.Fin != null) texto += " · recortado";
                 if (pieza.Encadena == true) texto += " · sigue sola";

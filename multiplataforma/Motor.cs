@@ -14,7 +14,8 @@ public sealed record SalidaDeSonido(string Id, string Nombre);
 /// Reproductor de YouTube de la ventana de salida (el oficial, dentro de una vista web).
 public interface IReproductorWeb
 {
-    void Cargar(string id, double desde, double? hasta, int volumen);
+    void Cargar(string id, double desde, double? hasta, int volumen, string? subtitulos);
+    void Subtitulos(string? subtitulos);
     void Pausar(bool pausa);
     void IrA(double segundo);
     void Volumen(int volumen);
@@ -265,7 +266,7 @@ public sealed class Motor : IDisposable
                 EstadoWeb = "cargando";
                 avisadoWebLento = false;
                 lanzadoEnWeb = DateTime.UtcNow;
-                Web.Cargar(idWeb, arranqueWeb, finActual, (int)Math.Round((pieza.Volumen ?? Funcion.Volumen) * 100));
+                Web.Cargar(idWeb, arranqueWeb, finActual, (int)Math.Round((pieza.Volumen ?? Funcion.Volumen) * 100), pieza.SubtitulosYouTube);
                 ImagenVisible = null;
                 Previa = MiniaturasDeLista.GetValueOrDefault(pieza.Id);
                 Contenido = Contenido.Video;
@@ -1323,6 +1324,16 @@ public sealed class Motor : IDisposable
         AvisarLista();
         ComprobarYouTube(pieza, renombrar: true);
         return pieza;
+    }
+
+    /// Subtítulos de un enlace de YouTube; si está en pantalla, cambian al momento.
+    public void FijarSubtitulosYouTube(Pieza pieza, string? idioma)
+    {
+        if (pieza.Tipo != TipoPieza.YouTube || !Piezas.Contains(pieza)) return;
+        pieza.SubtitulosYouTube = YouTube.IdiomaValido(idioma);
+        if (EnWeb && EnPantalla == pieza) Web?.Subtitulos(pieza.SubtitulosYouTube);
+        GuardarPronto();
+        AvisarLista();
     }
 
     /// Pide a YouTube el título y la miniatura, y si deja insertar el vídeo.

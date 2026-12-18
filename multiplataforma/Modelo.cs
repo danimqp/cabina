@@ -30,6 +30,8 @@ public sealed class Pieza
     public Encuadre? Encuadre { get; set; }
     /// Bandas negras detectadas dentro del archivo.
     public Bandas? Bandas { get; set; }
+    /// Subtítulos de un enlace de YouTube: null apagados, "auto" los del vídeo, o un idioma ("es", "en"…).
+    public string? SubtitulosYouTube { get; set; }
 
     [JsonIgnore] public bool Pasada { get; set; }
 
@@ -122,6 +124,11 @@ public sealed class Funcion
                 p.Subtitulos = null;
                 p.Encuadre = null;
                 p.Bandas = null;
+                p.SubtitulosYouTube = YouTube.IdiomaValido(p.SubtitulosYouTube);
+            }
+            else
+            {
+                p.SubtitulosYouTube = null;
             }
         }
         return this;

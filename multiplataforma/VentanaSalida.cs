@@ -211,7 +211,7 @@ public sealed class VentanaSalida : Window, IReproductorWeb
 
     private static string Numero(double v) => v.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
 
-    public void Cargar(string id, double desde, double? hasta, int volumen)
+    public void Cargar(string id, double desde, double? hasta, int volumen, string? subtitulos)
     {
         try
         {
@@ -223,8 +223,13 @@ public sealed class VentanaSalida : Window, IReproductorWeb
             return;
         }
         ordenesPendientes.RemoveAll(o => o.StartsWith("cargar(", StringComparison.Ordinal));
-        _ = Ejecutar($"cargar('{id}',{Numero(desde)},{(hasta is { } h ? Numero(h) : "null")},{Math.Clamp(volumen, 0, 100)})");
+        _ = Ejecutar($"cargar('{id}',{Numero(desde)},{(hasta is { } h ? Numero(h) : "null")},{Math.Clamp(volumen, 0, 100)},{Texto(subtitulos)})");
     }
+
+    /// Texto para el script; solo llegan códigos ya validados, pero se escapa igual.
+    private static string Texto(string? valor) => valor == null ? "null" : System.Text.Json.JsonSerializer.Serialize(YouTube.IdiomaValido(valor));
+
+    public void Subtitulos(string? subtitulos) => _ = Ejecutar($"fijarSubtitulos({Texto(subtitulos)})");
 
     public void Pausar(bool pausa) => _ = Ejecutar($"pausar({(pausa ? "true" : "false")})");
 

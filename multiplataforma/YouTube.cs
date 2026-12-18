@@ -66,6 +66,33 @@ public static partial class YouTube
 
     public static string Direccion(string id) => "https://www.youtube.com/watch?v=" + id;
 
+    [GeneratedRegex(@"^[a-z]{2,3}(-[A-Za-z]{2,4})?$")]
+    private static partial Regex FormaDeIdioma();
+
+    /// Idiomas que se ofrecen en el menú; cualquier otro código se puede escribir a mano.
+    public static readonly (string Codigo, string Nombre)[] Idiomas =
+    {
+        ("es", "Español"), ("en", "Inglés"), ("pt", "Portugués"), ("fr", "Francés"), ("qu", "Quechua"),
+    };
+
+    /// "auto", o un código de idioma limpio ("es", "pt-BR"); cualquier otra cosa, null (apagados).
+    public static string? IdiomaValido(string? valor)
+    {
+        if (string.IsNullOrWhiteSpace(valor)) return null;
+        var limpio = valor.Trim();
+        if (limpio.Equals("auto", StringComparison.OrdinalIgnoreCase)) return "auto";
+        var partes = limpio.Split('-', 2);
+        limpio = partes[0].ToLowerInvariant() + (partes.Length > 1 ? "-" + partes[1] : "");
+        return FormaDeIdioma().IsMatch(limpio) ? limpio : null;
+    }
+
+    public static string NombreDeSubtitulos(string? valor) => valor switch
+    {
+        null => "apagados",
+        "auto" => "los del vídeo",
+        _ => Idiomas.FirstOrDefault(i => i.Codigo == valor).Nombre?.ToLowerInvariant() ?? valor,
+    };
+
     private static string? Parametro(Uri uri, string nombre)
     {
         foreach (var par in uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
@@ -199,11 +226,22 @@ var reproductor=null,pendiente=null,silenciado=false,vigilancia=null;
 function hueco(){if(!document.getElementById('p')){var d=document.createElement('div');d.id='p';document.body.appendChild(d);}}
 var tag=document.createElement('script');tag.src='https://www.youtube.com/iframe_api';
 tag.onerror=function(){enviar({e:'error',c:-1});};document.head.appendChild(tag);
-window.onYouTubeIframeAPIReady=function(){enviar({e:'api'});if(pendiente){var p=pendiente;pendiente=null;cargar(p[0],p[1],p[2],p[3]);}};
-window.cargar=function(id,desde,hasta,vol){
-  if(!window.YT||!YT.Player){pendiente=[id,desde,hasta,vol];return;}
-  detener();hueco();silenciado=false;window.probado=false;
-  var v={autoplay:1,controls:0,disablekb:1,fs:0,iv_load_policy:3,rel:0,playsinline:1,modestbranding:1,cc_load_policy:0,origin:location.origin};
+window.onYouTubeIframeAPIReady=function(){enviar({e:'api'});if(pendiente){var p=pendiente;pendiente=null;cargar(p[0],p[1],p[2],p[3],p[4]);}};
+var subtitulos=null;
+function aplicarSubtitulos(){
+  if(!reproductor)return;
+  try{
+    if(!subtitulos){reproductor.unloadModule('captions');reproductor.unloadModule('cc');return;}
+    reproductor.loadModule('captions');
+    if(subtitulos!=='auto')reproductor.setOption('captions','track',{languageCode:subtitulos});
+  }catch(e){}
+}
+window.fijarSubtitulos=function(cc){subtitulos=cc||null;aplicarSubtitulos();};
+window.cargar=function(id,desde,hasta,vol,cc){
+  if(!window.YT||!YT.Player){pendiente=[id,desde,hasta,vol,cc];return;}
+  detener();hueco();silenciado=false;window.probado=false;window.conSubtitulos=false;subtitulos=cc||null;
+  var v={autoplay:1,controls:0,disablekb:1,fs:0,iv_load_policy:3,rel:0,playsinline:1,modestbranding:1,cc_load_policy:subtitulos?1:0,origin:location.origin};
+  if(subtitulos&&subtitulos!=='auto'){v.cc_lang_pref=subtitulos;v.hl=subtitulos;}
   if(desde>0)v.start=Math.floor(desde);
   if(hasta)v.end=Math.ceil(hasta);
   reproductor=new YT.Player('p',{videoId:id,playerVars:v,events:{
@@ -220,6 +258,8 @@ window.cargar=function(id,desde,hasta,vol){
       },4000);},
     onStateChange:function(ev){
       enviar({e:'estado',s:ev.data,t:reproductor?reproductor.getCurrentTime():0,d:reproductor?reproductor.getDuration():0});
+      // El módulo de subtítulos solo existe con el vídeo en marcha: se ajusta la primera vez que arranca.
+      if(ev.data===1&&!window.conSubtitulos){window.conSubtitulos=true;setTimeout(aplicarSubtitulos,300);}
       // Ya en marcha sin sonido: se intenta devolverle el sonido; si el sistema lo para, vuelve a ir sin voz.
       if(ev.data===1&&silenciado&&!window.probado){window.probado=true;
         setTimeout(function(){if(!reproductor)return;reproductor.unMute();
