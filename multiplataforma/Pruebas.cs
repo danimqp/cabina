@@ -273,7 +273,11 @@ public static class Pruebas
                        && YouTube.Id("https://www.youtube.com/watch?v=corto") == null
                        && YouTube.Inicio("https://youtu.be/aqz-KE-bpKQ?t=1m30s") == 90,
                     "enlaces de YouTube reconocidos (watch, youtu.be, shorts, minuto de inicio)");
+                Anotar(YouTube.IdiomaValido("ES") == "es" && YouTube.IdiomaValido("pt-BR") == "pt-BR" && YouTube.IdiomaValido("auto") == "auto"
+                       && YouTube.IdiomaValido("es');alert(1)//") == null && YouTube.IdiomaValido("") == null,
+                    "idiomas de subtítulos de YouTube validados");
                 var enlace = motor.AgregarYouTube("https://youtu.be/aqz-KE-bpKQ?t=30");
+                if (enlace != null) motor.FijarSubtitulosYouTube(enlace, "en");
                 Anotar(enlace is { Tipo: TipoPieza.YouTube, Inicio: 30 } && enlace.Ruta == "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
                     "enlace de YouTube añadido a la lista");
                 if (enlace != null)
@@ -306,8 +310,8 @@ public static class Pruebas
                     }
                     motor.VolverAlFondo();
                     Anotar(!motor.EnWeb && motor.Contenido == Contenido.Fondo, "volver al fondo detiene YouTube");
-                    Anotar(Funcion.DeJson(motor.Funcion.AJson()).Piezas.Any(p => p.Tipo == TipoPieza.YouTube && p.Ruta == enlace.Ruta && p.Inicio == 30),
-                        "el enlace se guarda con la función");
+                    Anotar(Funcion.DeJson(motor.Funcion.AJson()).Piezas.Any(p => p.Tipo == TipoPieza.YouTube && p.Ruta == enlace.Ruta && p.Inicio == 30 && p.SubtitulosYouTube == "en"),
+                        "el enlace se guarda con la función, con sus subtítulos");
                     motor.Quitar(enlace);
                 }
                 motor.FijarColorFondo(null);
