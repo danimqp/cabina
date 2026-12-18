@@ -55,6 +55,20 @@ public sealed class Motor : IDisposable
     public Dictionary<Guid, List<(double Segundo, Bitmap Imagen)>> Fotogramas { get; } = new();
     public HashSet<Guid> SacandoFotogramas { get; } = new();
 
+    /// Diapositiva en pantalla (desde 0) y cuántas tiene la presentación.
+    public int Diapositiva { get; private set; }
+    public int TotalDiapositivas { get; private set; }
+    /// Hay una presentación en pantalla: las flechas y el mando pasan diapositivas.
+    public bool EnPresentacion => presentando && Contenido == Contenido.Imagen && EnPantalla?.Tipo == TipoPieza.Presentacion;
+    /// Diapositivas que tiene cada presentación de la lista (cuando ya se sabe).
+    public Dictionary<Guid, int> DiapositivasDe { get; } = new();
+    public HashSet<Guid> Convirtiendo { get; } = new();
+    private bool presentando;
+    private string? pdfEnPantalla;
+    private int turnoDiapositiva;
+    private readonly Dictionary<(string Pdf, int Indice), Bitmap> diapositivasListas = new();
+    private readonly List<(string, int)> ordenDiapositivas = new();
+
     /// La imagen de prueba está en la salida.
     public bool Prueba { get; private set; }
     /// Tamaño de la zona de proyección (la pantalla del público menos los márgenes).
@@ -351,6 +365,20 @@ public sealed class Motor : IDisposable
                 });
                 break;
 
+            case TipoPieza.Presentacion:
+                var pdf = Presentaciones.PdfDe(pieza.Ruta);
+                if (pdf == null)
+                {
+                    PrepararPresentacion(pieza);
+                    Aviso = Convirtiendo.Contains(pieza.Id)
+                        ? $"«{pieza.Nombre}» se está convirtiendo a PDF. Espera un momento y vuelve a lanzarla."
+                        : $"«{pieza.Nombre}» no se pudo convertir. Expórtala a PDF desde PowerPoint, Keynote o Google Slides y añade el PDF.";
+                    Avisar();
+                    return;
+                }
+                _ = MostrarDiapositiva(pieza, pdf, (int)Math.Round(desde ?? 0), ++turno, primera: true);
+                break;
+
             case TipoPieza.Texto:
                 turno++;
                 PonerImagen(Rotulo.Imagen(pieza.Texto ?? pieza.Nombre), mensaje: true);
@@ -437,6 +465,7 @@ public sealed class Motor : IDisposable
 
     private void PonerImagen(Bitmap imagen, bool mensaje)
     {
+        presentando = false;
         Prueba = false;
         if (EnWeb) DetenerWeb();
         DejarLaActual();
@@ -458,6 +487,7 @@ public sealed class Motor : IDisposable
     private void Retirar(bool terminada)
     {
         turno++;
+        presentando = false;
         Pieza? encadenada = null;
         if (terminada && EsVideo && EnPantalla is { } actual && Piezas.Contains(actual))
         {
@@ -648,6 +678,11 @@ public sealed class Motor : IDisposable
 
     public void Buscar(double segundos)
     {
+        if (EnPresentacion)
+        {
+            IrADiapositiva((int)Math.Round(segundos));
+            return;
+        }
         if (EsVideo && EnWeb)
         {
             if (Duracion <= 0) return;
@@ -984,6 +1019,7 @@ public sealed class Motor : IDisposable
         MiniaturasDeLista.Remove(pieza.Id);
         Fotogramas.Remove(pieza.Id);
         tamanos.Remove(pieza.Id);
+        DiapositivasDe.Remove(pieza.Id);
         sinMiniatura.Remove(pieza.Id);
         Faltantes.Remove(pieza.Id);
         Problemas.Remove(pieza.Id);
@@ -1036,6 +1072,7 @@ public sealed class Motor : IDisposable
         pieza.Bandas = null;
         Fotogramas.Remove(pieza.Id);
         tamanos.Remove(pieza.Id);
+        DiapositivasDe.Remove(pieza.Id);
         MiniaturasDeLista.Remove(pieza.Id);
         sinMiniatura.Remove(pieza.Id);
         CargarDuraciones();
@@ -1139,7 +1176,8 @@ public sealed class Motor : IDisposable
         {
             while (!cerrado)
             {
-                var pieza = Piezas.FirstOrDefault(p => p.Tipo != TipoPieza.YouTube && !MiniaturasDeLista.ContainsKey(p.Id) && !sinMiniatura.Contains(p.Id));
+                var pieza = Piezas.FirstOrDefault(p => p.Tipo != TipoPieza.YouTube && !MiniaturasDeLista.ContainsKey(p.Id) && !sinMiniatura.Contains(p.Id)
+                                                      && (p.Tipo != TipoPieza.Presentacion || Presentaciones.PdfDe(p.Ruta) != null));
                 if (pieza == null) break;
                 Bitmap? imagen = null;
                 var ruta = pieza.Ruta;
@@ -1152,6 +1190,15 @@ public sealed class Motor : IDisposable
                     else if (pieza.Tipo == TipoPieza.Imagen)
                     {
                         imagen = await Task.Run(() => Miniaturas.ImagenReducida(ruta, 320));
+                    }
+                    else if (pieza.Tipo == TipoPieza.Presentacion)
+                    {
+                        var pdfMiniatura = Presentaciones.PdfDe(ruta)!;
+                        imagen = await Task.Run(() =>
+                        {
+                            DiapositivasDe[pieza.Id] = Presentaciones.Paginas(pdfMiniatura);
+                            return (Bitmap)Presentaciones.Dibujar(pdfMiniatura, 0, 320, 320);
+                        });
                     }
                     else if (Vlc != null)
                     {
@@ -1187,6 +1234,18 @@ public sealed class Motor : IDisposable
             case TipoPieza.Texto:
                 lista.Add((null, Rotulo.Imagen(pieza.Texto ?? pieza.Nombre)));
                 return (lista, "Mensaje de texto");
+            case TipoPieza.Presentacion:
+                if (Presentaciones.PdfDe(pieza.Ruta) is not { } pdfPrevia)
+                {
+                    return (lista, Convirtiendo.Contains(pieza.Id) ? "Convirtiéndose a PDF…" : "Sin convertir: expórtala a PDF");
+                }
+                var paginas = await Task.Run(() => Presentaciones.Paginas(pdfPrevia));
+                foreach (var i in Enumerable.Range(0, Math.Min(paginas, 6)))
+                {
+                    var hoja = await Task.Run(() => (Bitmap)Presentaciones.Dibujar(pdfPrevia, i, 900, 900));
+                    lista.Add((i, hoja));
+                }
+                return (lista, $"Presentación · {paginas} diapositivas · avance manual con las flechas o el mando");
             case TipoPieza.YouTube:
                 if (MiniaturasDeLista.TryGetValue(pieza.Id, out var portada)) lista.Add((null, portada));
                 return (lista, "YouTube · " + (pieza.Duracion is { } dy ? Formatos.Tiempo(dy) + " · " : "") + "necesita internet durante la proyección");
@@ -1242,6 +1301,7 @@ public sealed class Motor : IDisposable
         {
             ComprobarYouTube(enlace, renombrar: false);
         }
+        foreach (var presentacion in Piezas.Where(p => p.Tipo == TipoPieza.Presentacion).ToList()) PrepararPresentacion(presentacion);
         var piezas = Piezas.Where(p => p.EsArchivo).Select(p => (p.Id, p.Ruta, p.Tipo)).ToList();
         var enlaces = Piezas.Where(p => p.Tipo == TipoPieza.YouTube).ToList();
         if (avisar)
@@ -1267,6 +1327,26 @@ public sealed class Motor : IDisposable
                     var datos = await Miniaturas.Datos(motorVlc, ruta);
                     if (!datos.Legible || !datos.ConImagen) hallados[id] = new Problema("ESTE VÍDEO NO SE PUEDE REPRODUCIR", true);
                     else if (!datos.ConSonido) hallados[id] = new Problema("Sin sonido", false);
+                }
+                else if (tipo == TipoPieza.Presentacion)
+                {
+                    var pdfComprobar = Presentaciones.PdfDe(ruta);
+                    if (pdfComprobar == null)
+                    {
+                        if (!Presentaciones.NecesitaConversion(ruta)) hallados[id] = new Problema("ESTE PDF NO SE PUEDE ABRIR", true);
+                        else if (Problemas.TryGetValue(id, out var previo)) hallados[id] = previo;
+                    }
+                    else
+                    {
+                        try
+                        {
+                            if (Presentaciones.Paginas(pdfComprobar) <= 0) hallados[id] = new Problema("ESTA PRESENTACIÓN NO TIENE DIAPOSITIVAS", true);
+                        }
+                        catch (Exception ex)
+                        {
+                            hallados[id] = new Problema("NO SE PUEDE ABRIR: " + ex.Message.ToUpperInvariant(), true);
+                        }
+                    }
                 }
                 else if (tipo == TipoPieza.Imagen && Miniaturas.ImagenReducida(ruta, 64) == null)
                 {
@@ -1301,6 +1381,155 @@ public sealed class Motor : IDisposable
                 AvisarLista();
             });
         });
+    }
+
+    // =====================================================================
+    // Presentaciones
+    // =====================================================================
+
+    /// PowerPoint, Keynote u OpenDocument: se convierten a PDF en segundo plano (una vez por versión del archivo).
+    public async void PrepararPresentacion(Pieza pieza)
+    {
+        if (pieza.Tipo != TipoPieza.Presentacion || !Presentaciones.NecesitaConversion(pieza.Ruta)) return;
+        if (Presentaciones.Convertido(pieza.Ruta) != null || Convirtiendo.Contains(pieza.Id) || Faltantes.Contains(pieza.Id)) return;
+        if (Problemas.TryGetValue(pieza.Id, out var anterior) && anterior.Grave && anterior.Texto.StartsWith("NO SE PUDO CONVERTIR", StringComparison.Ordinal)) return;
+        if (!File.Exists(pieza.Ruta)) return;
+        var ruta = pieza.Ruta;
+        Convirtiendo.Add(pieza.Id);
+        Problemas[pieza.Id] = new Problema("Convirtiendo a PDF…", false);
+        AvisarLista();
+        try
+        {
+            var (_, programa) = await Presentaciones.Convertir(ruta);
+            if (!Piezas.Contains(pieza) || pieza.Ruta != ruta) return;
+            Problemas.Remove(pieza.Id);
+            sinMiniatura.Remove(pieza.Id);
+            Nota = $"«{pieza.Nombre}» convertida a PDF con {programa}. Revisa las diapositivas antes de la función.";
+            GenerarMiniaturas();
+        }
+        catch (Exception ex)
+        {
+            if (!Piezas.Contains(pieza)) return;
+            Problemas[pieza.Id] = new Problema("NO SE PUDO CONVERTIR: EXPÓRTALA A PDF", true);
+            Aviso = $"No se pudo convertir «{pieza.Nombre}» a PDF: {ex.Message}. Ábrela en PowerPoint, Keynote o Google Slides, "
+                    + "expórtala como PDF (Archivo > Exportar o Descargar) y añade ese PDF. También sirve instalar LibreOffice, que es gratis.";
+        }
+        finally
+        {
+            Convirtiendo.Remove(pieza.Id);
+            Avisar();
+            AvisarLista();
+        }
+    }
+
+    /// Miniaturas de todas las diapositivas, para la tira de la lista.
+    private async void PedirDiapositivas(Pieza pieza)
+    {
+        if (Fotogramas.ContainsKey(pieza.Id) || SacandoFotogramas.Contains(pieza.Id)) return;
+        if (Presentaciones.PdfDe(pieza.Ruta) is not { } pdf) return;
+        var lista = new List<(double, Bitmap)>();
+        SacandoFotogramas.Add(pieza.Id);
+        Fotogramas[pieza.Id] = lista;
+        CambioDeLista?.Invoke();
+        try
+        {
+            var total = await Task.Run(() => Presentaciones.Paginas(pdf));
+            DiapositivasDe[pieza.Id] = total;
+            for (var i = 0; i < Math.Min(total, 300); i++)
+            {
+                if (!Piezas.Contains(pieza) || cerrado || !ReferenceEquals(Fotogramas.GetValueOrDefault(pieza.Id), lista)) return;
+                var indice = i;
+                var cuadro = await Task.Run(() => Presentaciones.Dibujar(pdf, indice, 240, 240));
+                lista.Add((indice, cuadro));
+                if (i < 8 || i % 4 == 3) CambioDeLista?.Invoke();
+            }
+        }
+        catch
+        {
+            // la fila sigue con su miniatura
+        }
+        finally
+        {
+            SacandoFotogramas.Remove(pieza.Id);
+            CambioDeLista?.Invoke();
+        }
+    }
+
+    public void SiguienteDiapositiva() => IrADiapositiva(Diapositiva + 1);
+
+    public void AnteriorDiapositiva() => IrADiapositiva(Diapositiva - 1);
+
+    public void IrADiapositiva(int indice)
+    {
+        if (!EnPresentacion || EnPantalla is not { } pieza || pdfEnPantalla is not { } pdf) return;
+        if (indice >= TotalDiapositivas)
+        {
+            Aviso = "Es la última diapositiva. Para seguir con la lista, pulsa «Lanzarla» o ⌘/Ctrl + →.";
+            Avisar();
+            return;
+        }
+        if (indice < 0 || indice == Diapositiva) return;
+        _ = MostrarDiapositiva(pieza, pdf, indice, turno, primera: false);
+    }
+
+    /// Dibuja (o toma ya dibujada) la diapositiva y la pone en la salida. Mientras tanto, se ve la anterior.
+    private async Task MostrarDiapositiva(Pieza pieza, string pdf, int indice, int miTurno, bool primera)
+    {
+        var miDiapositiva = ++turnoDiapositiva;
+        try
+        {
+            var total = DiapositivasDe.TryGetValue(pieza.Id, out var sabido) && pdf == pdfEnPantalla ? sabido : await Task.Run(() => Presentaciones.Paginas(pdf));
+            if (total <= 0) throw new InvalidOperationException("no tiene diapositivas");
+            DiapositivasDe[pieza.Id] = total;
+            indice = Math.Clamp(indice, 0, total - 1);
+            var imagen = await DiapositivaDibujada(pdf, indice);
+            if (turno != miTurno || miDiapositiva != turnoDiapositiva || !Piezas.Contains(pieza)) return;
+            if (primera)
+            {
+                PonerImagen(imagen, mensaje: false);
+                RematarLanzamiento(pieza);
+            }
+            else
+            {
+                ImagenVisible = imagen;
+                if (Aviso?.StartsWith("Es la última diapositiva", StringComparison.Ordinal) == true) Aviso = null;
+            }
+            presentando = true;
+            pdfEnPantalla = pdf;
+            Diapositiva = indice;
+            TotalDiapositivas = total;
+            pieza.Posicion = indice > 0 ? indice : null;
+            GuardarPronto();
+            Avisar();
+            AvisarLista();
+            // Las vecinas, preparadas para que el cambio sea inmediato.
+            foreach (var vecina in new[] { indice + 1, indice - 1 })
+            {
+                if (vecina >= 0 && vecina < total) _ = DiapositivaDibujada(pdf, vecina);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (turno != miTurno) return;
+            Aviso = $"No se pudo mostrar «{pieza.Nombre}»: {ex.Message}. El proyector no ha cambiado.";
+            Avisar();
+        }
+    }
+
+    private async Task<Bitmap> DiapositivaDibujada(string pdf, int indice)
+    {
+        if (diapositivasListas.TryGetValue((pdf, indice), out var lista)) return lista;
+        var imagen = await Task.Run(() => (Bitmap)Presentaciones.Dibujar(pdf, indice, 2560, 1600));
+        diapositivasListas[(pdf, indice)] = imagen;
+        ordenDiapositivas.Add((pdf, indice));
+        // Solo unas pocas a tamaño completo: cada una ocupa varios megas.
+        while (ordenDiapositivas.Count > 5)
+        {
+            var vieja = ordenDiapositivas[0];
+            ordenDiapositivas.RemoveAt(0);
+            if (diapositivasListas.Remove(vieja, out var mapa) && !ReferenceEquals(mapa, ImagenVisible)) mapa.Dispose();
+        }
+        return imagen;
     }
 
     // =====================================================================
@@ -1453,6 +1682,11 @@ public sealed class Motor : IDisposable
     /// Saca, si faltan, los fotogramas repartidos por el vídeo. Van apareciendo de uno en uno.
     public async void PedirFotogramas(Pieza pieza)
     {
+        if (pieza.Tipo == TipoPieza.Presentacion)
+        {
+            PedirDiapositivas(pieza);
+            return;
+        }
         if (pieza.Tipo != TipoPieza.Video || Vlc == null || Fotogramas.ContainsKey(pieza.Id) || SacandoFotogramas.Contains(pieza.Id)) return;
         if (Faltantes.Contains(pieza.Id) || !Formatos.EsArchivoNormal(pieza.Ruta)) return;
         var motorVlc = Vlc;
@@ -1753,6 +1987,7 @@ public sealed class Motor : IDisposable
         MiniaturasDeLista.Clear();
         Fotogramas.Clear();
         tamanos.Clear();
+        DiapositivasDe.Clear();
         Prueba = false;
         sinMiniatura.Clear();
         Problemas = new();
@@ -1771,7 +2006,7 @@ public sealed class Motor : IDisposable
     public async Task Reunir(string carpeta)
     {
         if (Copiando) return;
-        var medios = Formatos.Video.Concat(Formatos.Imagen).ToHashSet();
+        var medios = Formatos.Video.Concat(Formatos.Imagen).Concat(Presentaciones.Pdf).Concat(Presentaciones.Diapositivas).ToHashSet();
         var permitidas = new Dictionary<string, HashSet<string>>();
         void Permitir(string? ruta, IEnumerable<string> extensiones)
         {

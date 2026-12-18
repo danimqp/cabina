@@ -65,6 +65,12 @@ public sealed class VentanaControl : Window
     private readonly Button botonMostrar = new();
     private readonly Button botonALaLista = new();
     private readonly TextBlock nombreSiguiente = new();
+    private readonly Image miniSiguiente = new() { Width = 64, Height = 36, Stretch = Stretch.Uniform, Margin = new Thickness(12, 0, 0, 0) };
+    // Presentación en pantalla: diapositiva anterior y la que viene
+    private readonly Button botonAnteriorDiapositiva = new();
+    private readonly Image miniDiapositiva = new() { Width = 96, Height = 54, Stretch = Stretch.Uniform, Margin = new Thickness(12, 0, 0, 0) };
+    private readonly TextBlock textoDiapositiva = new();
+    private readonly DockPanel filaDiapositiva = new() { IsVisible = false };
     private readonly TextBlock detalleSiguiente = new();
     private readonly Button botonSiguiente = new();
     // Sala
@@ -258,6 +264,11 @@ public sealed class VentanaControl : Window
         var anadir = Dialogos.Boton("+  Añadir", Paleta.Panel);
         var menuAnadir = new MenuFlyout();
         menuAnadir.Items.Add(Entrada("Vídeos e imágenes…", async () => await PedirArchivos()));
+        menuAnadir.Items.Add(Entrada("Presentación (PDF, PowerPoint o Keynote)…", async () =>
+        {
+            var rutas = await Elegir("Añadir una presentación", true, Tipos("Presentaciones", Presentaciones.Pdf.Concat(Presentaciones.Diapositivas)));
+            if (rutas.Count > 0) motor.Agregar(rutas);
+        }));
         menuAnadir.Items.Add(Entrada("Enlace de YouTube…", async () => await PedirYouTube()));
         anadir.Flyout = menuAnadir;
         ToolTip.SetTip(anadir, "Añadir archivos o un enlace de YouTube. También puedes arrastrarlos aquí o pegar un enlace con Ctrl/⌘ + V.");
@@ -396,7 +407,16 @@ public sealed class VentanaControl : Window
         // --- Transporte y volumen ---
         Dialogos.Estilo(botonPausa, Paleta.Panel, grande: true);
         botonPausa.MinWidth = 120;
-        botonPausa.Click += (_, _) => motor.AlternarPausa();
+        botonPausa.Click += (_, _) =>
+        {
+            if (motor.EnPresentacion) motor.SiguienteDiapositiva();
+            else motor.AlternarPausa();
+        };
+        botonAnteriorDiapositiva.Content = "◀  Anterior";
+        Dialogos.Estilo(botonAnteriorDiapositiva, Paleta.Panel, grande: true);
+        botonAnteriorDiapositiva.IsVisible = false;
+        botonAnteriorDiapositiva.Click += (_, _) => motor.AnteriorDiapositiva();
+        ToolTip.SetTip(botonAnteriorDiapositiva, "Diapositiva anterior (← o Re Pág)");
         ToolTip.SetTip(botonPausa, "Barra espaciadora");
         botonFondo.Content = "■  Volver al fondo";
         Dialogos.Estilo(botonFondo, Paleta.Panel, grande: true);
@@ -421,6 +441,7 @@ public sealed class VentanaControl : Window
         sonido.Children.Add(volumen);
         sonido.Children.Add(porcentaje);
         var botones = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        botones.Children.Add(botonAnteriorDiapositiva);
         botones.Children.Add(botonPausa);
         botones.Children.Add(botonFondo);
         var transporte = new Grid();
@@ -505,10 +526,23 @@ public sealed class VentanaControl : Window
         DockPanel.SetDock(rotuloSiguiente, Dock.Left);
         DockPanel.SetDock(botonSiguiente, Dock.Right);
         DockPanel.SetDock(detalleSiguiente, Dock.Right);
+        DockPanel.SetDock(miniSiguiente, Dock.Left);
         continuacion.Children.Add(rotuloSiguiente);
+        continuacion.Children.Add(miniSiguiente);
         continuacion.Children.Add(botonSiguiente);
         continuacion.Children.Add(detalleSiguiente);
         continuacion.Children.Add(nombreSiguiente);
+
+        var rotuloDiapositiva = Dialogos.Rotulo("SIGUIENTE DIAPOSITIVA");
+        rotuloDiapositiva.VerticalAlignment = VerticalAlignment.Center;
+        textoDiapositiva.FontSize = 14;
+        textoDiapositiva.VerticalAlignment = VerticalAlignment.Center;
+        textoDiapositiva.Margin = new Thickness(12, 0, 0, 0);
+        DockPanel.SetDock(rotuloDiapositiva, Dock.Left);
+        DockPanel.SetDock(miniDiapositiva, Dock.Left);
+        filaDiapositiva.Children.Add(rotuloDiapositiva);
+        filaDiapositiva.Children.Add(miniDiapositiva);
+        filaDiapositiva.Children.Add(textoDiapositiva);
 
         var panel = new StackPanel { Margin = new Thickness(20, 16), Spacing = 12 };
         panel.Children.Add(cabeza);
@@ -520,6 +554,7 @@ public sealed class VentanaControl : Window
         panel.Children.Add(botonNegro);
         panel.Children.Add(cajaMensaje);
         panel.Children.Add(new Border { Height = 1, Background = Paleta.Panel });
+        panel.Children.Add(filaDiapositiva);
         panel.Children.Add(continuacion);
         panel.Children.Add(new Border { Height = 1, Background = Paleta.Panel });
         panel.Children.Add(Sala());
@@ -910,7 +945,8 @@ public sealed class VentanaControl : Window
 
     private async Task PedirArchivos()
     {
-        var rutas = await Elegir("Añadir vídeos e imágenes", true, Tipos("Vídeos e imágenes", Formatos.Video.Concat(Formatos.Imagen)));
+        var rutas = await Elegir("Añadir vídeos, imágenes y presentaciones", true,
+            Tipos("Vídeos, imágenes y presentaciones", Formatos.Video.Concat(Formatos.Imagen).Concat(Presentaciones.Pdf).Concat(Presentaciones.Diapositivas)));
         if (rutas.Count > 0) motor.Agregar(rutas);
     }
 
@@ -1012,6 +1048,34 @@ public sealed class VentanaControl : Window
         if (FocusManager?.GetFocusedElement() is TextBox) return;
         var orden = e.KeyModifiers.HasFlag(KeyModifiers.Control) || e.KeyModifiers.HasFlag(KeyModifiers.Meta);
         var alt = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
+        if (motor.EnPresentacion && !orden && !alt && FocusManager?.GetFocusedElement() is not (Slider or ComboBox or ComboBoxItem or MenuItem))
+        {
+            // Diapositivas: flechas, Re Pág/Av Pág y espacio, que es lo que envían casi todos los mandos.
+            switch (e.Key)
+            {
+                case Key.Right or Key.PageDown or Key.Space or Key.Enter:
+                    e.Handled = true;
+                    motor.SiguienteDiapositiva();
+                    return;
+                case Key.Left or Key.PageUp or Key.Back:
+                    e.Handled = true;
+                    motor.AnteriorDiapositiva();
+                    return;
+                case Key.Home:
+                    e.Handled = true;
+                    motor.IrADiapositiva(0);
+                    return;
+                case Key.End:
+                    e.Handled = true;
+                    motor.IrADiapositiva(motor.TotalDiapositivas - 1);
+                    return;
+                case Key.B or Key.OemPeriod:
+                    // Botón de «pantalla en negro» de los mandos
+                    e.Handled = true;
+                    motor.AlternarNegro();
+                    return;
+            }
+        }
         if (e.Key == Key.Space && !orden && !alt)
         {
             if (!motor.EsVideo) return;
@@ -1150,7 +1214,7 @@ public sealed class VentanaControl : Window
         {
             interior = new TextBlock
             {
-                Text = grave ? "!" : pieza.Tipo switch { TipoPieza.Texto => "Aa", TipoPieza.Video => "▶", TipoPieza.YouTube => "YT", _ => "▣" },
+                Text = grave ? "!" : pieza.Tipo switch { TipoPieza.Texto => "Aa", TipoPieza.Video => "▶", TipoPieza.YouTube => "YT", TipoPieza.Presentacion => "▤", _ => "▣" },
                 Foreground = grave ? Paleta.Rojo : Paleta.Tenue,
                 FontSize = 13,
                 FontWeight = FontWeight.SemiBold,
@@ -1177,6 +1241,10 @@ public sealed class VentanaControl : Window
         {
             ToolTip.SetTip(ver, "Pasa el ratón por encima para recorrer el vídeo; púlsala para ver sus fotogramas en grande");
         }
+        else if (pieza.Tipo == TipoPieza.Presentacion)
+        {
+            ToolTip.SetTip(ver, "Pasa el ratón por encima para recorrer las diapositivas; púlsala para verlas en grande");
+        }
         else if (!grave && motor.MiniaturasDeLista.TryGetValue(pieza.Id, out var grande))
         {
             // Vista previa grande al pasar el ratón: imágenes, mensajes y enlaces de YouTube
@@ -1191,7 +1259,7 @@ public sealed class VentanaControl : Window
         {
             ToolTip.SetTip(ver, "Ver esta pieza sin proyectarla");
         }
-        if (pieza.Tipo == TipoPieza.Video && !grave)
+        if (pieza.Tipo is TipoPieza.Video or TipoPieza.Presentacion && !grave)
         {
             // Recorrer: la miniatura enseña el fotograma que corresponde a la posición del ratón.
             var original = interior;
@@ -1325,11 +1393,11 @@ public sealed class VentanaControl : Window
         rejilla.Children.Add(mas);
 
         Control contenido = rejilla;
-        if (seleccionada && pieza.Tipo == TipoPieza.Video && !grave)
+        if (seleccionada && pieza.Tipo is TipoPieza.Video or TipoPieza.Presentacion && !grave)
         {
             var columna = new StackPanel();
             columna.Children.Add(rejilla);
-            columna.Children.Add(TiraDeFotogramas(pieza));
+            columna.Children.Add(pieza.Tipo == TipoPieza.Presentacion ? TiraDeDiapositivas(pieza) : TiraDeFotogramas(pieza));
             contenido = columna;
         }
         var marco = new Border
@@ -1387,6 +1455,79 @@ public sealed class VentanaControl : Window
             tira.Children.Add(boton);
         }
         return tira;
+    }
+
+    /// Todas las diapositivas de la presentación seleccionada, en una tira que se desplaza.
+    /// Pulsar una la pone en pantalla (si la presentación ya está proyectándose, solo cambia de diapositiva).
+    private Control TiraDeDiapositivas(Pieza pieza)
+    {
+        if (!motor.Fotogramas.ContainsKey(pieza.Id)) Dispatcher.UIThread.Post(() => motor.PedirFotogramas(pieza));
+        motor.Fotogramas.TryGetValue(pieza.Id, out var diapositivas);
+        if (diapositivas == null || diapositivas.Count == 0)
+        {
+            return new TextBlock
+            {
+                Text = motor.Convirtiendo.Contains(pieza.Id) ? "Convirtiendo a PDF…" : motor.SacandoFotogramas.Contains(pieza.Id) ? "Preparando diapositivas…" : "",
+                FontSize = 11,
+                Foreground = Paleta.Tenue,
+                Margin = new Thickness(42, 0, 12, 10),
+            };
+        }
+        var proyectandose = motor.EnPresentacion && motor.EnPantalla == pieza;
+        var tira = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        foreach (var (posicion, imagen) in diapositivas)
+        {
+            var indice = (int)posicion;
+            var actual = proyectandose && motor.Diapositiva == indice;
+            var contenido = new Grid();
+            contenido.Children.Add(new Image { Source = imagen, Stretch = Stretch.Uniform });
+            contenido.Children.Add(new Border
+            {
+                Background = Paleta.Tinta,
+                Opacity = 0.85,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Padding = new Thickness(4, 0),
+                Child = new TextBlock { Text = (indice + 1).ToString(), FontFamily = Paleta.Mono, FontSize = 10, Foreground = Paleta.Papel },
+            });
+            var boton = new Button
+            {
+                Width = 80,
+                Height = 48,
+                Padding = new Thickness(0),
+                Background = Brushes.Black,
+                BorderBrush = actual ? Paleta.Lima : Brushes.Transparent,
+                BorderThickness = new Thickness(2),
+                CornerRadius = new CornerRadius(3),
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                VerticalContentAlignment = VerticalAlignment.Stretch,
+                Content = contenido,
+            };
+            ToolTip.SetTip(boton, proyectandose ? $"Ir a la diapositiva {indice + 1}" : $"Lanzar desde la diapositiva {indice + 1}");
+            boton.Click += async (_, _) =>
+            {
+                if (motor.EnPresentacion && motor.EnPantalla == pieza) motor.IrADiapositiva(indice);
+                else if (await ConfirmarCorte($"Cortar y lanzar «{pieza.Nombre}»")) motor.Lanzar(pieza, indice);
+            };
+            tira.Children.Add(boton);
+        }
+        var desplazable = new ScrollViewer
+        {
+            Content = tira,
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+            Margin = new Thickness(42, 0, 18, 10),
+        };
+        if (proyectandose)
+        {
+            // Que se vea la diapositiva en pantalla
+            var enPantalla = motor.Diapositiva;
+            desplazable.Loaded += (_, _) =>
+            {
+                if (enPantalla < tira.Children.Count) tira.Children[enPantalla].BringIntoView();
+            };
+        }
+        return desplazable;
     }
 
     private async Task PedirLanzarDesde(Pieza pieza, double segundo)
@@ -1510,7 +1651,7 @@ public sealed class VentanaControl : Window
         return filas.Children.Count;
     }
 
-    private static string DetalleDe(Pieza pieza, bool enPantalla, bool pasada, bool falta, Problema? problema)
+    private string DetalleDe(Pieza pieza, bool enPantalla, bool pasada, bool falta, Problema? problema)
     {
         if (falta) return "NO SE ENCUENTRA EL ARCHIVO";
         if (problema is { Grave: true }) return problema.Texto;
@@ -1527,6 +1668,12 @@ public sealed class VentanaControl : Window
                 break;
             case TipoPieza.Imagen:
                 texto = "Imagen fija" + (pieza.Encuadre == Encuadre.Llenar ? " · llenar" : "");
+                break;
+            case TipoPieza.Presentacion:
+                texto = "Presentación · " + (motor.DiapositivasDe.TryGetValue(pieza.Id, out var nd) ? $"{nd} diapositivas" : Formatos.Extension(pieza.Ruta).ToUpperInvariant())
+                        + " · avance manual";
+                if (pieza.Posicion is { } va && va >= 1) texto += $" · va por la {(int)va + 1}";
+                if (problema != null) texto += " · " + problema.Texto;
                 break;
             case TipoPieza.YouTube:
                 texto = "YouTube · " + (pieza.Duracion is { } dy ? Formatos.Tiempo(dy) : "--:--") + " · necesita internet";
@@ -1585,23 +1732,53 @@ public sealed class VentanaControl : Window
             marcoPrevia.BorderBrush = algo ? Paleta.Lima : Paleta.Panel;
 
             estado.Text = motor.Negro ? "● PANTALLA EN NEGRO"
+                : motor.EnPresentacion ? $"▤ PRESENTACIÓN · {motor.Diapositiva + 1} / {motor.TotalDiapositivas}"
                 : motor.EsVideo ? (motor.Reproduciendo ? "▶ EN PANTALLA" : "❚❚ PAUSADO")
                 : motor.EsImagen ? (motor.EsMensaje ? "■ MENSAJE EN PANTALLA" : "■ IMAGEN EN PANTALLA")
                 : motor.HayFondo ? "■ FONDO EN PANTALLA" : "● PANTALLA EN NEGRO";
             estado.Foreground = algo ? Paleta.Lima : Paleta.Tenue;
             titulo.Text = string.IsNullOrEmpty(motor.TituloEnPantalla) ? "Ninguna pieza en pantalla" : motor.TituloEnPantalla;
 
-            restante.Text = motor.EsVideo ? "-" + Formatos.Tiempo(motor.Restante) : "--:--";
-            restante.Foreground = !motor.EsVideo ? Paleta.Tenue : motor.Restante <= 30 ? Paleta.Ambar : Paleta.Papel;
-
-            barra.IsEnabled = motor.EsVideo && motor.Duracion > 0;
-            barra.Maximum = Math.Max(motor.Duracion, 1);
-            if (!arrastrando) barra.Value = Math.Min(Math.Max(motor.Tiempo, 0), barra.Maximum);
-            transcurrido.Text = Formatos.Tiempo(motor.Tiempo);
-            total.Text = Formatos.Tiempo(motor.Duracion);
-
-            botonPausa.Content = motor.Reproduciendo ? "❚❚  Pausar" : "▶  Reanudar";
-            botonPausa.IsEnabled = motor.EsVideo;
+            var presentando = motor.EnPresentacion;
+            if (presentando)
+            {
+                // La barra de tiempo pasa a ser la de diapositivas
+                restante.Text = $"{motor.Diapositiva + 1}/{motor.TotalDiapositivas}";
+                restante.Foreground = motor.Diapositiva + 1 >= motor.TotalDiapositivas ? Paleta.Ambar : Paleta.Papel;
+                barra.IsEnabled = motor.TotalDiapositivas > 1;
+                barra.Maximum = Math.Max(motor.TotalDiapositivas - 1, 1);
+                if (!arrastrando) barra.Value = motor.Diapositiva;
+                transcurrido.Text = $"Diapositiva {motor.Diapositiva + 1}";
+                total.Text = $"de {motor.TotalDiapositivas}";
+                botonPausa.Content = "Siguiente  ▶";
+                botonPausa.IsEnabled = motor.Diapositiva + 1 < motor.TotalDiapositivas;
+                ToolTip.SetTip(botonPausa, "Siguiente diapositiva (→, Av Pág, espacio o el mando)");
+                botonAnteriorDiapositiva.IsEnabled = motor.Diapositiva > 0;
+            }
+            else
+            {
+                restante.Text = motor.EsVideo ? "-" + Formatos.Tiempo(motor.Restante) : "--:--";
+                restante.Foreground = !motor.EsVideo ? Paleta.Tenue : motor.Restante <= 30 ? Paleta.Ambar : Paleta.Papel;
+                barra.IsEnabled = motor.EsVideo && motor.Duracion > 0;
+                barra.Maximum = Math.Max(motor.Duracion, 1);
+                if (!arrastrando) barra.Value = Math.Min(Math.Max(motor.Tiempo, 0), barra.Maximum);
+                transcurrido.Text = Formatos.Tiempo(motor.Tiempo);
+                total.Text = Formatos.Tiempo(motor.Duracion);
+                botonPausa.Content = motor.Reproduciendo ? "❚❚  Pausar" : "▶  Reanudar";
+                botonPausa.IsEnabled = motor.EsVideo;
+                ToolTip.SetTip(botonPausa, "Barra espaciadora");
+            }
+            botonAnteriorDiapositiva.IsVisible = presentando;
+            filaDiapositiva.IsVisible = presentando;
+            if (presentando && motor.EnPantalla is { } enCurso)
+            {
+                var hay = motor.Diapositiva + 1 < motor.TotalDiapositivas;
+                textoDiapositiva.Text = hay ? $"{motor.Diapositiva + 2} de {motor.TotalDiapositivas}" : "Es la última";
+                Avalonia.Media.IImage? proxima = null;
+                if (hay && motor.Fotogramas.TryGetValue(enCurso.Id, out var diapos) && motor.Diapositiva + 1 < diapos.Count) proxima = diapos[motor.Diapositiva + 1].Imagen;
+                else if (hay) motor.PedirFotogramas(enCurso);
+                if (!ReferenceEquals(miniDiapositiva.Source, proxima)) miniDiapositiva.Source = proxima;
+            }
             botonFondo.IsEnabled = motor.EsVideo || motor.EsImagen;
             var nivel = Math.Clamp(motor.VolumenActual, 0, 1);
             if (Math.Abs(volumen.Value - nivel) > 0.001) volumen.Value = nivel;
@@ -1621,10 +1798,14 @@ public sealed class VentanaControl : Window
             {
                 TipoPieza.Video => siguiente.Duracion is { } d ? Formatos.Tiempo(d) : "--:--",
                 TipoPieza.YouTube => "YouTube · " + (siguiente.Duracion is { } dy ? Formatos.Tiempo(dy) : "--:--"),
+                TipoPieza.Presentacion => motor.DiapositivasDe.TryGetValue(siguiente.Id, out var nd) ? $"Presentación · {nd} diap." : "Presentación",
                 TipoPieza.Imagen => "Imagen",
                 _ => "Mensaje",
             };
             botonSiguiente.IsEnabled = siguiente != null;
+            var miniaturaSiguiente = siguiente != null ? motor.MiniaturasDeLista.GetValueOrDefault(siguiente.Id) : null;
+            if (!ReferenceEquals(miniSiguiente.Source, miniaturaSiguiente)) miniSiguiente.Source = miniaturaSiguiente;
+            miniSiguiente.IsVisible = miniaturaSiguiente != null;
 
             // Sala
             var canciones = motor.Funcion.Musica.Count;

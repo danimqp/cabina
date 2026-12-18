@@ -367,6 +367,7 @@ public static class Dialogos
         Oculta("Menú ··· de cada pieza", "Encuadre propio, subir y bajar (también se puede arrastrar), subtítulos .srt, empezar o terminar siempre en un punto, lanzar sola la siguiente y lanzar desde el principio.");
         Oculta("Botón «Seguir 12:34»", "Aparece cuando un vídeo se cortó: continúa donde se quedó. Para empezarlo de cero, usa el menú ···.");
         Oculta("Miniatura de cada pieza", "Pasa el ratón por encima para recorrer el vídeo. Púlsala para ver sus fotogramas en grande, su tamaño real y su duración, sin proyectarlo.");
+        Oculta("Presentaciones", "Añade un PDF o un PowerPoint. Con la presentación en pantalla, → o Av Pág pasan diapositiva, ← o Re Pág vuelven; B pone negro. Funciona con los mandos de presentaciones.");
         Oculta("Vídeos de YouTube", "Añadir > Enlace de YouTube, o pega un enlace con Ctrl/⌘ + V. Se proyectan con el reproductor oficial: necesitan internet y pueden llevar anuncios.");
         Oculta("Moverse por la lista", "Flechas ↑ ↓ para elegir pieza; con Alt (⌥ en Mac) la subes o la bajas. También puedes arrastrarlas con el ratón.");
         Oculta("Tira de fotogramas", "Al seleccionar un vídeo aparecen seis fotogramas debajo. Pulsa uno para lanzar el vídeo desde ese punto.");
