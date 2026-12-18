@@ -1704,6 +1704,8 @@ public sealed class Motor : IDisposable
             {
                 if (!Piezas.Contains(pieza) || pieza.Ruta != ruta || cerrado) return;
                 var segundo = datos.Duracion * (i + 0.5) / NumeroDeFotogramas;
+                // Con un vídeo en marcha se sacan sin prisa, para no quitarle fuerza a la proyección.
+                if (EsVideo && Reproduciendo) await Task.Delay(800);
                 var cuadro = await Task.Run(() => Miniaturas.Fotograma(motorVlc, ruta, segundo, datos, 240));
                 if (cuadro == null) continue;
                 if (!ReferenceEquals(Fotogramas.GetValueOrDefault(pieza.Id), lista)) return;
