@@ -3,9 +3,9 @@ using System.Text.Json.Serialization;
 
 namespace Proyectapp;
 
-public enum TipoPieza { Video, Imagen, Texto }
+public enum TipoPieza { Video, Imagen, Texto, YouTube }
 
-/// Un elemento de la lista: un vídeo, una imagen o un mensaje de texto.
+/// Un elemento de la lista: un vídeo, una imagen, un mensaje de texto o un enlace de YouTube.
 public sealed class Pieza
 {
     public Guid Id { get; set; } = Guid.NewGuid();
@@ -32,6 +32,11 @@ public sealed class Pieza
     public Bandas? Bandas { get; set; }
 
     [JsonIgnore] public bool Pasada { get; set; }
+
+    /// Vídeo o imagen guardados en el ordenador (los mensajes y los enlaces no son archivos).
+    [JsonIgnore] public bool EsArchivo => Tipo is TipoPieza.Video or TipoPieza.Imagen;
+    /// Vídeo que se reproduce con su barra de tiempo: un archivo de vídeo o un enlace de YouTube.
+    [JsonIgnore] public bool EsReproducible => Tipo is TipoPieza.Video or TipoPieza.YouTube;
 
     public static Pieza Mensaje(string texto)
     {
@@ -109,6 +114,14 @@ public sealed class Funcion
                 p.Ruta = "";
                 p.Subtitulos = null;
                 p.Encuadre = null;
+            }
+            else if (p.Tipo == TipoPieza.YouTube)
+            {
+                // Solo se guarda la dirección normal del vídeo: nada de otras webs.
+                p.Ruta = YouTube.Id(p.Ruta) is { } id ? YouTube.Direccion(id) : "";
+                p.Subtitulos = null;
+                p.Encuadre = null;
+                p.Bandas = null;
             }
         }
         return this;

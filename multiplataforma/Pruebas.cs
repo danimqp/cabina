@@ -264,6 +264,52 @@ public static class Pruebas
                 await Task.Delay(1500);
                 await Capturar("8-ajustes");
                 ventana.CerrarAjustes();
+
+                // YouTube: reconocer enlaces, añadirlos, proyectarlos con el reproductor oficial
+                Anotar(YouTube.Id("https://www.youtube.com/watch?v=aqz-KE-bpKQ&t=30") == "aqz-KE-bpKQ"
+                       && YouTube.Id("youtu.be/aqz-KE-bpKQ") == "aqz-KE-bpKQ"
+                       && YouTube.Id("https://m.youtube.com/shorts/aqz-KE-bpKQ?si=abc") == "aqz-KE-bpKQ"
+                       && YouTube.Id("https://vimeo.com/123456") == null
+                       && YouTube.Id("https://www.youtube.com/watch?v=corto") == null
+                       && YouTube.Inicio("https://youtu.be/aqz-KE-bpKQ?t=1m30s") == 90,
+                    "enlaces de YouTube reconocidos (watch, youtu.be, shorts, minuto de inicio)");
+                var enlace = motor.AgregarYouTube("https://youtu.be/aqz-KE-bpKQ?t=30");
+                Anotar(enlace is { Tipo: TipoPieza.YouTube, Inicio: 30 } && enlace.Ruta == "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+                    "enlace de YouTube añadido a la lista");
+                if (enlace != null)
+                {
+                    var conDatos = await Hasta(() => motor.MiniaturasDeLista.ContainsKey(enlace.Id) || motor.Problemas.ContainsKey(enlace.Id), 20);
+                    Escribir((conDatos && enlace.Nombre != "Vídeo de YouTube" ? "OK    " : "AVISO ") + $"título y miniatura de YouTube: «{enlace.Nombre}»"
+                             + (motor.Problemas.TryGetValue(enlace.Id, out var problemaYt) ? " · " + problemaYt.Texto : ""));
+                    motor.Lanzar(enlace);
+                    var suena = await Hasta(() => motor.WebSonando && motor.Tiempo > 31, 45);
+                    Escribir((suena ? "OK    " : "AVISO ") + $"YouTube en la salida: {motor.EstadoWeb}, {motor.Tiempo:0.0} de {motor.Duracion:0} s"
+                             + (motor.Aviso != null ? " · " + motor.Aviso : ""));
+                    await Capturar("9-youtube");
+                    if (suena && motor.EsVideo && motor.EnWeb)
+                    {
+                        motor.AlternarPausa();
+                        await Task.Delay(1500);
+                        var quieto = motor.Tiempo;
+                        await Task.Delay(1500);
+                        Anotar(!motor.Reproduciendo && Math.Abs(motor.Tiempo - quieto) < 0.3, $"pausa con YouTube: {quieto:0.0} → {motor.Tiempo:0.0}");
+                        motor.AlternarPausa();
+                        motor.Buscar(120);
+                        var salto = await Hasta(() => motor.Tiempo is >= 119 and < 140, 10);
+                        Anotar(salto, $"saltar en YouTube: {motor.Tiempo:0.0} s");
+                        motor.AlternarNegro();
+                        await Task.Delay(600);
+                        var enNegro = motor.Negro && !motor.Reproduciendo;
+                        motor.AlternarNegro();
+                        await Task.Delay(1500);
+                        Anotar(enNegro && motor.Reproduciendo, "negro con YouTube y vuelta");
+                    }
+                    motor.VolverAlFondo();
+                    Anotar(!motor.EnWeb && motor.Contenido == Contenido.Fondo, "volver al fondo detiene YouTube");
+                    Anotar(Funcion.DeJson(motor.Funcion.AJson()).Piezas.Any(p => p.Tipo == TipoPieza.YouTube && p.Ruta == enlace.Ruta && p.Inicio == 30),
+                        "el enlace se guarda con la función");
+                    motor.Quitar(enlace);
+                }
                 motor.FijarColorFondo(null);
                 Anotar(true, "FIN");
             }
