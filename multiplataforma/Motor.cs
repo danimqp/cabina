@@ -1419,13 +1419,13 @@ public sealed class Motor : IDisposable
                     2 => "el enlace no es válido",
                     5 => "el reproductor de YouTube falló",
                     100 => "el vídeo no existe o es privado",
-                    101 or 150 => "quien lo subió no deja verlo fuera de YouTube",
+                    101 or 150 => "YouTube no dejó verlo fuera de su web (quien lo subió no lo permite, o YouTube desconfía de esta conexión)",
                     153 => "YouTube rechazó el reproductor",
                     _ => $"YouTube devolvió el error {codigo}",
                 };
-                if (EnPantalla is { } conError && Piezas.Contains(conError) && codigo is 100 or 101 or 150)
+                if (EnPantalla is { } conError && Piezas.Contains(conError) && codigo == 100)
                 {
-                    Problemas[conError.Id] = new Problema("YOUTUBE NO DEJA PROYECTAR ESTE VÍDEO FUERA DE SU WEB", true);
+                    Problemas[conError.Id] = new Problema("ESTE VÍDEO DE YOUTUBE NO EXISTE O ES PRIVADO", true);
                 }
                 VolverAlFondo();
                 Aviso = $"No se pudo reproducir «{nombre}»: {motivo}. El proyector ha vuelto al fondo.";
