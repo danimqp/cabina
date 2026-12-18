@@ -11,6 +11,16 @@ public sealed record Problema(string Texto, bool Grave);
 
 public sealed record SalidaDeSonido(string Id, string Nombre);
 
+/// Reproductor de YouTube de la ventana de salida (el oficial, dentro de una vista web).
+public interface IReproductorWeb
+{
+    void Cargar(string id, double desde, double? hasta, int volumen);
+    void Pausar(bool pausa);
+    void IrA(double segundo);
+    void Volumen(int volumen);
+    void Detener();
+}
+
 /// Estado y lógica de la función: lista, reproducción, negro, música y guardado.
 /// Todo el estado se lee y se cambia desde el hilo de la interfaz; las órdenes al motor VLC
 /// van por colas propias para que nunca bloqueen los controles.
@@ -68,6 +78,17 @@ public sealed class Motor : IDisposable
 
     /// La ventana de control la define: abre la salida si hace falta y dice si ya estaba lista.
     public Func<bool>? AsegurarSalida { get; set; }
+
+    /// Reproductor de YouTube; lo pone la ventana de salida.
+    public IReproductorWeb? Web { get; set; }
+    /// El vídeo en pantalla es un enlace de YouTube.
+    public bool EnWeb { get; private set; }
+    /// YouTube ya está reproduciendo (no cargando ni con un anuncio en espera).
+    public bool WebSonando { get; private set; }
+    /// Último estado que contó el reproductor de YouTube, para la autoprueba y el operador.
+    public string EstadoWeb { get; private set; } = "";
+    private DateTime lanzadoEnWeb;
+    private bool avisadoWebLento;
 
     private readonly MediaPlayer? musica;
     private readonly DispatcherTimer reloj;
@@ -203,7 +224,7 @@ public sealed class Motor : IDisposable
     public void Lanzar(Pieza pieza, double? desde = null)
     {
         if (!Piezas.Contains(pieza)) return;
-        if (pieza.Tipo != TipoPieza.Texto && !Formatos.EsArchivoNormal(pieza.Ruta))
+        if (pieza.EsArchivo && !Formatos.EsArchivoNormal(pieza.Ruta))
         {
             Faltantes.Add(pieza.Id);
             Aviso = $"No se encuentra el archivo de «{pieza.Nombre}». El proyector no ha cambiado. Usa «Localizar archivo…» en el menú de la pieza.";
@@ -214,6 +235,49 @@ public sealed class Motor : IDisposable
 
         switch (pieza.Tipo)
         {
+            case TipoPieza.YouTube:
+                if (YouTube.Id(pieza.Ruta) is not { } idWeb)
+                {
+                    Aviso = $"«{pieza.Nombre}» no tiene un enlace de YouTube válido.";
+                    Avisar();
+                    return;
+                }
+                if (AsegurarSalida != null && !AsegurarSalida())
+                {
+                    Dispatcher.UIThread.Post(() => Lanzar(pieza, desde), DispatcherPriority.Background);
+                    return;
+                }
+                if (Web == null)
+                {
+                    Aviso = "La salida no puede mostrar YouTube en este ordenador.";
+                    Avisar();
+                    return;
+                }
+                turno++;
+                DejarLaActual();
+                DetenerVideo();
+                var arranqueWeb = Math.Max(0, desde ?? pieza.Inicio ?? 0);
+                finActual = pieza.Fin is { } finWeb && finWeb > arranqueWeb + 1 ? finWeb : null;
+                Prueba = false;
+                RecorteActual = null;
+                EnWeb = true;
+                WebSonando = false;
+                EstadoWeb = "cargando";
+                avisadoWebLento = false;
+                lanzadoEnWeb = DateTime.UtcNow;
+                Web.Cargar(idWeb, arranqueWeb, finActual, (int)Math.Round((pieza.Volumen ?? Funcion.Volumen) * 100));
+                ImagenVisible = null;
+                Previa = MiniaturasDeLista.GetValueOrDefault(pieza.Id);
+                Contenido = Contenido.Video;
+                EsMensaje = false;
+                Tiempo = arranqueWeb;
+                Duracion = pieza.Duracion ?? 0;
+                Reproduciendo = true;
+                ultimoLanzamiento = DateTime.UtcNow;
+                CallarMusica();
+                RematarLanzamiento(pieza);
+                break;
+
             case TipoPieza.Video:
                 if (Reproductor == null || Vlc == null)
                 {
@@ -229,6 +293,7 @@ public sealed class Motor : IDisposable
                 }
                 turno++;
                 DejarLaActual();
+                if (EnWeb) DetenerWeb();
                 var arranque = Math.Max(0, desde ?? pieza.Inicio ?? 0);
                 finActual = pieza.Fin is { } fin && fin > arranque + 1 ? fin : null;
                 var ruta = pieza.Ruta;
@@ -372,6 +437,7 @@ public sealed class Motor : IDisposable
     private void PonerImagen(Bitmap imagen, bool mensaje)
     {
         Prueba = false;
+        if (EnWeb) DetenerWeb();
         DejarLaActual();
         DetenerVideo();
         finActual = null;
@@ -460,9 +526,18 @@ public sealed class Motor : IDisposable
 
     private void DetenerVideo()
     {
+        if (EnWeb) DetenerWeb();
         var reproductor = Reproductor;
         if (reproductor == null) return;
         colaVideo.Encolar(() => reproductor.Stop());
+    }
+
+    private void DetenerWeb()
+    {
+        Web?.Detener();
+        EnWeb = false;
+        WebSonando = false;
+        EstadoWeb = "";
     }
 
     // =====================================================================
@@ -471,6 +546,20 @@ public sealed class Motor : IDisposable
 
     public void AlternarPausa()
     {
+        if (EsVideo && EnWeb)
+        {
+            if (Reproduciendo) Web?.Pausar(true);
+            else
+            {
+                reanudarTrasNegro = false;
+                Negro = false;
+                Web?.Volumen((int)Math.Round(VolumenActual * 100));
+                Web?.Pausar(false);
+            }
+            Reproduciendo = !Reproduciendo;
+            Avisar();
+            return;
+        }
         if (!EsVideo || Reproductor == null) return;
         var reproductor = Reproductor;
         if (Reproduciendo)
@@ -495,6 +584,28 @@ public sealed class Motor : IDisposable
 
     public void AlternarNegro()
     {
+        if (EsVideo && EnWeb)
+        {
+            if (Negro)
+            {
+                Negro = false;
+                if (reanudarTrasNegro)
+                {
+                    Web?.Pausar(false);
+                    Reproduciendo = true;
+                }
+            }
+            else
+            {
+                reanudarTrasNegro = Reproduciendo;
+                if (Reproduciendo) Web?.Pausar(true);
+                Reproduciendo = false;
+                Negro = true;
+            }
+            if (!Negro) reanudarTrasNegro = false;
+            Avisar();
+            return;
+        }
         var reproductor = Reproductor;
         var volumen = (int)Math.Round(VolumenActual * 100);
         if (Negro)
@@ -536,6 +647,15 @@ public sealed class Motor : IDisposable
 
     public void Buscar(double segundos)
     {
+        if (EsVideo && EnWeb)
+        {
+            if (Duracion <= 0) return;
+            var hasta = Math.Clamp(segundos, 0, Math.Max(0, Limite - 0.5));
+            Web?.IrA(hasta);
+            Tiempo = hasta;
+            Avisar();
+            return;
+        }
         if (!EsVideo || Reproductor == null || Duracion <= 0) return;
         var destino = Math.Clamp(segundos, 0, Math.Max(0, Limite - 0.3));
         var reproductor = Reproductor;
@@ -552,13 +672,26 @@ public sealed class Motor : IDisposable
         else Funcion.Volumen = v;
         var reproductor = Reproductor;
         var entero = (int)Math.Round(v * 100);
-        if (reproductor != null) colaVideo.Encolar(() => reproductor.Volume = entero);
+        if (EsVideo && EnWeb) Web?.Volumen(entero);
+        else if (reproductor != null) colaVideo.Encolar(() => reproductor.Volume = entero);
         GuardarPronto();
         Avisar();
     }
 
     private void Tic()
     {
+        if (EsVideo && EnWeb)
+        {
+            tics++;
+            if (tics % 25 == 0) GuardarPosicionActual();
+            if (!WebSonando && !avisadoWebLento && Reproduciendo && (DateTime.UtcNow - lanzadoEnWeb).TotalSeconds > 15)
+            {
+                avisadoWebLento = true;
+                Aviso = "YouTube no arranca: revisa la conexión a internet. Puedes esperar, o pulsar Volver al fondo.";
+                Avisar();
+            }
+            return;
+        }
         if (!EsVideo || Reproductor == null) return;
         tics++;
         var ms = Reproductor.Time;
@@ -624,7 +757,7 @@ public sealed class Motor : IDisposable
 
     private void AlTerminarVideo()
     {
-        if (!EsVideo) return;
+        if (!EsVideo || EnWeb) return;
         // Un final que llega justo después de lanzar otra pieza pertenece a la anterior.
         if ((DateTime.UtcNow - ultimoLanzamiento).TotalMilliseconds < 700) return;
         Retirar(terminada: true);
@@ -632,7 +765,7 @@ public sealed class Motor : IDisposable
 
     private void AlFallarVideo()
     {
-        if (!EsVideo) return;
+        if (!EsVideo || EnWeb) return;
         var nombre = TituloEnPantalla;
         VolverAlFondo();
         Aviso = $"No se pudo reproducir «{nombre}»: el formato no es compatible o el archivo ya no está. El proyector ha vuelto al fondo.";
@@ -1005,7 +1138,7 @@ public sealed class Motor : IDisposable
         {
             while (!cerrado)
             {
-                var pieza = Piezas.FirstOrDefault(p => !MiniaturasDeLista.ContainsKey(p.Id) && !sinMiniatura.Contains(p.Id));
+                var pieza = Piezas.FirstOrDefault(p => p.Tipo != TipoPieza.YouTube && !MiniaturasDeLista.ContainsKey(p.Id) && !sinMiniatura.Contains(p.Id));
                 if (pieza == null) break;
                 Bitmap? imagen = null;
                 var ruta = pieza.Ruta;
@@ -1053,6 +1186,9 @@ public sealed class Motor : IDisposable
             case TipoPieza.Texto:
                 lista.Add((null, Rotulo.Imagen(pieza.Texto ?? pieza.Nombre)));
                 return (lista, "Mensaje de texto");
+            case TipoPieza.YouTube:
+                if (MiniaturasDeLista.TryGetValue(pieza.Id, out var portada)) lista.Add((null, portada));
+                return (lista, "YouTube · " + (pieza.Duracion is { } dy ? Formatos.Tiempo(dy) + " · " : "") + "necesita internet durante la proyección");
             case TipoPieza.Imagen:
                 var imagen = await Task.Run(() => Miniaturas.ImagenReducida(pieza.Ruta, 900));
                 if (imagen != null) lista.Add((null, imagen));
@@ -1081,7 +1217,7 @@ public sealed class Motor : IDisposable
 
     public void VerificarArchivos()
     {
-        var pares = Piezas.Where(p => p.Tipo != TipoPieza.Texto).Select(p => (p.Id, p.Ruta)).ToList();
+        var pares = Piezas.Where(p => p.EsArchivo).Select(p => (p.Id, p.Ruta)).ToList();
         _ = Task.Run(() => pares.Where(par => !Formatos.EsArchivoNormal(par.Ruta)).Select(par => par.Id).ToHashSet())
             .ContinueWith(tarea =>
             {
@@ -1101,7 +1237,12 @@ public sealed class Motor : IDisposable
     public void Comprobar(bool avisar)
     {
         var miTurno = ++turnoComprobar;
-        var piezas = Piezas.Where(p => p.Tipo != TipoPieza.Texto).Select(p => (p.Id, p.Ruta, p.Tipo)).ToList();
+        foreach (var enlace in Piezas.Where(p => p.Tipo == TipoPieza.YouTube && (avisar || !MiniaturasDeLista.ContainsKey(p.Id))).ToList())
+        {
+            ComprobarYouTube(enlace, renombrar: false);
+        }
+        var piezas = Piezas.Where(p => p.EsArchivo).Select(p => (p.Id, p.Ruta, p.Tipo)).ToList();
+        var enlaces = Piezas.Where(p => p.Tipo == TipoPieza.YouTube).ToList();
         if (avisar)
         {
             Comprobando = true;
@@ -1135,7 +1276,9 @@ public sealed class Motor : IDisposable
             {
                 if (miTurno != turnoComprobar) return;
                 var vigentes = Piezas.Select(p => p.Id).ToHashSet();
+                var deYouTube = Problemas.Where(par => enlaces.Any(e => e.Id == par.Key)).ToList();
                 Problemas = hallados.Where(par => vigentes.Contains(par.Key)).ToDictionary(par => par.Key, par => par.Value);
+                foreach (var par in deYouTube) Problemas[par.Key] = par.Value;
                 Faltantes = faltan.Where(vigentes.Contains).ToHashSet();
                 Comprobando = false;
                 if (avisar)
@@ -1157,6 +1300,139 @@ public sealed class Motor : IDisposable
                 AvisarLista();
             });
         });
+    }
+
+    // =====================================================================
+    // YouTube
+    // =====================================================================
+
+    /// Añade un enlace de YouTube a la lista. Devuelve la pieza, o null si el texto no es un enlace de YouTube.
+    public Pieza? AgregarYouTube(string enlace)
+    {
+        if (YouTube.Id(enlace) is not { } id) return null;
+        var pieza = new Pieza
+        {
+            Nombre = "Vídeo de YouTube",
+            Ruta = YouTube.Direccion(id),
+            Tipo = TipoPieza.YouTube,
+            Inicio = YouTube.Inicio(enlace),
+        };
+        Piezas.Add(pieza);
+        if (Nota != null) Nota = null;
+        GuardarPronto();
+        AvisarLista();
+        ComprobarYouTube(pieza, renombrar: true);
+        return pieza;
+    }
+
+    /// Pide a YouTube el título y la miniatura, y si deja insertar el vídeo.
+    private async void ComprobarYouTube(Pieza pieza, bool renombrar)
+    {
+        if (YouTube.Id(pieza.Ruta) is not { } id) return;
+        var datos = await YouTube.Datos(id);
+        if (!Piezas.Contains(pieza)) return;
+        if (renombrar && !string.IsNullOrWhiteSpace(datos.Titulo)) pieza.Nombre = datos.Titulo!.Trim();
+        if (datos.Miniatura != null)
+        {
+            MiniaturasDeLista[pieza.Id] = datos.Miniatura;
+            sinMiniatura.Remove(pieza.Id);
+        }
+        if (datos.Problema != null) Problemas[pieza.Id] = datos.Problema;
+        else Problemas.Remove(pieza.Id);
+        GuardarPronto();
+        AvisarLista();
+    }
+
+    /// Mensajes del reproductor de YouTube (en JSON): estado, tiempo, final y errores.
+    public void DesdeWeb(string cuerpo)
+    {
+        if (!EnWeb || !EsVideo) return;
+        string evento;
+        double? t = null, d = null;
+        int? estado = null, codigo = null;
+        try
+        {
+            using var json = System.Text.Json.JsonDocument.Parse(cuerpo);
+            var raiz = json.RootElement;
+            evento = raiz.GetProperty("e").GetString() ?? "";
+            if (raiz.TryGetProperty("t", out var vt) && vt.ValueKind == System.Text.Json.JsonValueKind.Number) t = vt.GetDouble();
+            if (raiz.TryGetProperty("d", out var vd) && vd.ValueKind == System.Text.Json.JsonValueKind.Number) d = vd.GetDouble();
+            if (raiz.TryGetProperty("s", out var vs) && vs.ValueKind == System.Text.Json.JsonValueKind.Number) estado = vs.GetInt32();
+            if (raiz.TryGetProperty("c", out var vc) && vc.ValueKind == System.Text.Json.JsonValueKind.Number) codigo = vc.GetInt32();
+        }
+        catch
+        {
+            return;
+        }
+
+        var cambia = false;
+        if (d is > 0 && Math.Abs(d.Value - Duracion) > 0.5)
+        {
+            Duracion = d.Value;
+            if (EnPantalla is { } pieza && Piezas.Contains(pieza) && (pieza.Duracion is not { } guardada || Math.Abs(guardada - d.Value) > 1))
+            {
+                pieza.Duracion = d.Value;
+                GuardarPronto();
+                CambioDeLista?.Invoke();
+            }
+            cambia = true;
+        }
+        if (estado is { } s)
+        {
+            EstadoWeb = s switch { -1 => "sin empezar", 0 => "terminado", 1 => "reproduciendo", 2 => "en pausa", 3 => "cargando", 5 => "preparado", _ => s.ToString() };
+            if (s == 1 && !WebSonando)
+            {
+                WebSonando = true;
+                if (avisadoWebLento)
+                {
+                    Aviso = null;
+                    avisadoWebLento = false;
+                }
+                cambia = true;
+            }
+        }
+        if (t is { } segundo && Reproduciendo && !Negro && Math.Abs(segundo - Tiempo) > 0.05 && WebSonando)
+        {
+            Tiempo = segundo;
+            cambia = true;
+        }
+
+        switch (evento)
+        {
+            case "estado" when estado == 0:
+                if ((DateTime.UtcNow - ultimoLanzamiento).TotalMilliseconds < 1500) break;
+                Retirar(terminada: true);
+                return;
+            case "consonido":
+                if (Aviso?.StartsWith("Este ordenador no deja que YouTube", StringComparison.Ordinal) == true) Aviso = null;
+                cambia = true;
+                break;
+            case "silenciado":
+                Aviso = "Este ordenador no dejó que YouTube arrancara con sonido y el vídeo va sin voz. Mueve el volumen para intentar activarlo.";
+                cambia = true;
+                break;
+            case "error":
+                var nombre = TituloEnPantalla;
+                var motivo = codigo switch
+                {
+                    -1 => "no hay conexión con YouTube",
+                    2 => "el enlace no es válido",
+                    5 => "el reproductor de YouTube falló",
+                    100 => "el vídeo no existe o es privado",
+                    101 or 150 => "quien lo subió no deja verlo fuera de YouTube",
+                    153 => "YouTube rechazó el reproductor",
+                    _ => $"YouTube devolvió el error {codigo}",
+                };
+                if (EnPantalla is { } conError && Piezas.Contains(conError) && codigo is 100 or 101 or 150)
+                {
+                    Problemas[conError.Id] = new Problema("YOUTUBE NO DEJA PROYECTAR ESTE VÍDEO FUERA DE SU WEB", true);
+                }
+                VolverAlFondo();
+                Aviso = $"No se pudo reproducir «{nombre}»: {motivo}. El proyector ha vuelto al fondo.";
+                AvisarLista();
+                return;
+        }
+        if (cambia) Avisar();
     }
 
     // =====================================================================
@@ -1300,7 +1576,7 @@ public sealed class Motor : IDisposable
     private void AplicarEncuadre()
     {
         var reproductor = Reproductor;
-        if (reproductor == null || !EsVideo || EnPantalla is not { } pieza) return;
+        if (reproductor == null || !EsVideo || EnWeb || EnPantalla is not { } pieza) return;
         if (EncuadreDe(pieza) != Encuadre.Completa && pieza.Bandas == null) PedirFotogramas(pieza);
         var recorte = CalcularRecorte(pieza);
         if (recorte == RecorteActual) return;
@@ -1312,7 +1588,7 @@ public sealed class Motor : IDisposable
     private void AlAparecerVideo()
     {
         var reproductor = Reproductor;
-        if (reproductor == null || !EsVideo || EnPantalla is not { } pieza) return;
+        if (reproductor == null || !EsVideo || EnWeb || EnPantalla is not { } pieza) return;
         var miTurno = turno;
         colaVideo.Encolar(() =>
         {
@@ -1492,7 +1768,7 @@ public sealed class Motor : IDisposable
             if (!permitidas.TryGetValue(ruta, out var conjunto)) permitidas[ruta] = conjunto = new HashSet<string>();
             conjunto.UnionWith(extensiones);
         }
-        foreach (var pieza in Piezas.Where(p => p.Tipo != TipoPieza.Texto))
+        foreach (var pieza in Piezas.Where(p => p.EsArchivo))
         {
             Permitir(pieza.Ruta, medios);
             Permitir(pieza.Subtitulos, new[] { "srt" });

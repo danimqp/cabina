@@ -9,7 +9,7 @@ using LibVLCSharp.Avalonia;
 namespace Proyectapp;
 
 /// La ventana del público: solo vídeo, imagen o negro. Nunca controles.
-public sealed class VentanaSalida : Window
+public sealed class VentanaSalida : Window, IReproductorWeb
 {
     private readonly Motor motor;
     private readonly VideoView video;
@@ -18,6 +18,10 @@ public sealed class VentanaSalida : Window
     private readonly Panel marcoImagen;
     private readonly PatronDePrueba patron = new() { IsVisible = false };
     private Color colorAplicado = Colors.Black;
+    // YouTube: la vista web se crea la primera vez que hace falta.
+    private NativeWebView? web;
+    private bool paginaLista;
+    private readonly List<string> ordenesPendientes = new();
 
     public bool EnProyector { get; }
 
@@ -64,7 +68,12 @@ public sealed class VentanaSalida : Window
         ShowActivated = false;
 
         motor.Cambio += Aplicar;
-        Closed += (_, _) => motor.Cambio -= Aplicar;
+        motor.Web = this;
+        Closed += (_, _) =>
+        {
+            motor.Cambio -= Aplicar;
+            if (ReferenceEquals(motor.Web, this)) motor.Web = null;
+        };
         Opened += (_, _) => Aplicar();
         pantalla.SizeChanged += (_, _) => Aplicar();
         area.SizeChanged += (_, _) =>
@@ -86,7 +95,9 @@ public sealed class VentanaSalida : Window
 
         var prueba = motor.Prueba && !motor.Negro && !motor.EsVideo;
         if (patron.IsVisible != prueba) patron.IsVisible = prueba;
-        var verVideo = motor.EsVideo && !motor.Negro;
+        var verWeb = motor.EsVideo && motor.EnWeb && !motor.Negro;
+        var verVideo = motor.EsVideo && !motor.EnWeb && !motor.Negro;
+        if (web != null) Encoger(web, !verWeb);
         var fija = !motor.EsVideo && !motor.Negro && !prueba ? motor.ImagenVisible : null;
         if (!ReferenceEquals(imagen.Source, fija)) imagen.Source = fija;
         if (imagen.IsVisible != (fija != null)) imagen.IsVisible = fija != null;
@@ -119,6 +130,112 @@ public sealed class VentanaSalida : Window
             video.HorizontalAlignment = HorizontalAlignment.Left;
             video.VerticalAlignment = VerticalAlignment.Top;
         }
+    }
+
+    /// Las superficies nativas (vídeo y web) no se ocultan: se reducen a un punto en una esquina.
+    private static void Encoger(Control superficie, bool encoger)
+    {
+        if (encoger && double.IsNaN(superficie.Width))
+        {
+            superficie.Width = 1;
+            superficie.Height = 1;
+            superficie.HorizontalAlignment = HorizontalAlignment.Left;
+            superficie.VerticalAlignment = VerticalAlignment.Top;
+        }
+        else if (!encoger && !double.IsNaN(superficie.Width))
+        {
+            superficie.Width = double.NaN;
+            superficie.Height = double.NaN;
+            superficie.HorizontalAlignment = HorizontalAlignment.Stretch;
+            superficie.VerticalAlignment = VerticalAlignment.Stretch;
+        }
+    }
+
+    // =================== YouTube ===================
+
+    private void AsegurarWeb()
+    {
+        if (web != null) return;
+        // En Linux la vista web necesita WebKitGTK; sin ella, mejor un aviso que un cierre.
+        if (OperatingSystem.IsLinux() && !System.Runtime.InteropServices.NativeLibrary.TryLoad("libwebkit2gtk-4.1.so.0", out _))
+        {
+            throw new InvalidOperationException("falta WebKitGTK (libwebkit2gtk-4.1)");
+        }
+        web = new NativeWebView { Background = Brushes.Black, Width = 1, Height = 1, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+        web.EnvironmentRequested += (_, e) =>
+        {
+            if (e is Avalonia.Platform.WindowsWebView2EnvironmentRequestedEventArgs w)
+            {
+                // Que YouTube pueda arrancar con sonido sin que nadie pulse, y datos fuera de la carpeta de la app.
+                w.AdditionalBrowserArguments = "--autoplay-policy=no-user-gesture-required";
+                w.UserDataFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Proyectapp", "WebView2");
+            }
+        };
+        web.NavigationCompleted += (_, e) =>
+        {
+            if (!e.IsSuccess) return;
+            paginaLista = true;
+            var pendientes = ordenesPendientes.ToList();
+            ordenesPendientes.Clear();
+            foreach (var orden in pendientes) _ = Ejecutar(orden);
+        };
+        web.WebMessageReceived += (_, e) =>
+        {
+            var cuerpo = e.Body;
+            if (!string.IsNullOrEmpty(cuerpo)) Avalonia.Threading.Dispatcher.UIThread.Post(() => motor.DesdeWeb(cuerpo));
+        };
+        // Ningún enlace de YouTube abre otra ventana.
+        web.NewWindowRequested += (_, e) => e.Handled = true;
+        // Debajo del patrón de prueba y de la imagen: solo se agranda con YouTube en pantalla.
+        area.Children.Insert(1, web);
+        web.Navigate(new Uri(YouTube.Pagina()));
+    }
+
+    private async Task Ejecutar(string orden)
+    {
+        if (web == null) return;
+        if (!paginaLista)
+        {
+            ordenesPendientes.Add(orden);
+            return;
+        }
+        try
+        {
+            await web.InvokeScript(orden);
+        }
+        catch
+        {
+            // La página se rehace al volver a lanzar
+        }
+    }
+
+    private static string Numero(double v) => v.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+
+    public void Cargar(string id, double desde, double? hasta, int volumen)
+    {
+        try
+        {
+            AsegurarWeb();
+        }
+        catch (Exception ex)
+        {
+            motor.Aviso = "No se pudo preparar el reproductor de YouTube en este ordenador: " + ex.Message;
+            return;
+        }
+        ordenesPendientes.RemoveAll(o => o.StartsWith("cargar(", StringComparison.Ordinal));
+        _ = Ejecutar($"cargar('{id}',{Numero(desde)},{(hasta is { } h ? Numero(h) : "null")},{Math.Clamp(volumen, 0, 100)})");
+    }
+
+    public void Pausar(bool pausa) => _ = Ejecutar($"pausar({(pausa ? "true" : "false")})");
+
+    public void IrA(double segundo) => _ = Ejecutar($"irA({Numero(segundo)})");
+
+    public void Volumen(int volumen) => _ = Ejecutar($"volumen({Math.Clamp(volumen, 0, 100)})");
+
+    public void Detener()
+    {
+        ordenesPendientes.Clear();
+        if (web != null && paginaLista) _ = Ejecutar("detener()");
     }
 
     /// Tamaño y posición de la imagen fija según el encuadre, el zoom y la posición elegidos.

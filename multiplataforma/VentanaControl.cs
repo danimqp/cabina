@@ -256,7 +256,11 @@ public sealed class VentanaControl : Window
     private Control PanelLista()
     {
         var anadir = Dialogos.Boton("+  Añadir", Paleta.Panel);
-        anadir.Click += async (_, _) => await PedirArchivos();
+        var menuAnadir = new MenuFlyout();
+        menuAnadir.Items.Add(Entrada("Vídeos e imágenes…", async () => await PedirArchivos()));
+        menuAnadir.Items.Add(Entrada("Enlace de YouTube…", async () => await PedirYouTube()));
+        anadir.Flyout = menuAnadir;
+        ToolTip.SetTip(anadir, "Añadir archivos o un enlace de YouTube. También puedes arrastrarlos aquí o pegar un enlace con Ctrl/⌘ + V.");
         botonComprobar.Content = "Comprobar";
         Dialogos.Estilo(botonComprobar, Paleta.Panel);
         botonComprobar.Click += (_, _) => motor.Comprobar(avisar: true);
@@ -992,6 +996,11 @@ public sealed class VentanaControl : Window
 
     private void AlSoltar(object? sender, DragEventArgs e)
     {
+        if (e.Data.GetText() is { } texto && YouTube.Id(texto) != null)
+        {
+            AnadirYouTube(texto);
+            return;
+        }
         var archivos = e.Data.GetFiles();
         if (archivos == null) return;
         var rutas = archivos.Select(a => a.TryGetLocalPath()).Where(r => !string.IsNullOrEmpty(r)).Select(r => r!).ToList();
@@ -1019,6 +1028,33 @@ public sealed class VentanaControl : Window
             e.Handled = true;
             if (motor.Siguiente is { } siguiente) await PedirLanzar(siguiente);
         }
+        else if (e.Key == Key.V && orden && !alt)
+        {
+            var texto = Clipboard == null ? null : await Clipboard.GetTextAsync();
+            if (texto != null && YouTube.Id(texto) != null)
+            {
+                e.Handled = true;
+                AnadirYouTube(texto);
+            }
+        }
+        else if (e.Key is Key.Up or Key.Down && !orden && FocusManager?.GetFocusedElement() is not (Slider or ComboBox or ComboBoxItem or MenuItem or ListBoxItem))
+        {
+            // Flechas: elegir la pieza de arriba o de abajo. Con Alt (⌥ en Mac), moverla.
+            if (motor.Piezas.Count == 0) return;
+            e.Handled = true;
+            var actual = motor.Piezas.FindIndex(p => p.Id == motor.Seleccion);
+            var paso = e.Key == Key.Up ? -1 : 1;
+            if (alt)
+            {
+                if (actual < 0) return;
+                motor.Mover(motor.Piezas[actual], paso);
+                Dispatcher.UIThread.Post(() => VerFila(actual + paso), DispatcherPriority.Background);
+                return;
+            }
+            var nueva = actual < 0 ? (paso > 0 ? 0 : motor.Piezas.Count - 1) : Math.Clamp(actual + paso, 0, motor.Piezas.Count - 1);
+            motor.Seleccionar(motor.Piezas[nueva]);
+            Dispatcher.UIThread.Post(() => VerFila(nueva), DispatcherPriority.Background);
+        }
         else if (e.Key == Key.Enter && orden)
         {
             e.Handled = true;
@@ -1028,6 +1064,32 @@ public sealed class VentanaControl : Window
     }
 
     // =================== Lista ===================
+
+    /// Desplaza la lista para que se vea la fila indicada.
+    private void VerFila(int indice)
+    {
+        if (indice < 0 || indice >= filas.Children.Count) return;
+        filas.Children[indice].BringIntoView();
+    }
+
+    private async Task PedirYouTube()
+    {
+        var sugerido = Clipboard == null ? null : await Clipboard.GetTextAsync();
+        var enlace = await Dialogos.PedirEnlaceYouTube(this, sugerido != null && YouTube.Id(sugerido) != null ? sugerido.Trim() : "");
+        if (enlace != null) AnadirYouTube(enlace);
+    }
+
+    private void AnadirYouTube(string enlace)
+    {
+        var pieza = motor.AgregarYouTube(enlace);
+        if (pieza == null)
+        {
+            motor.Aviso = "Ese texto no es un enlace de un vídeo de YouTube.";
+            return;
+        }
+        motor.Seleccionar(pieza);
+        Dispatcher.UIThread.Post(() => VerFila(motor.Piezas.IndexOf(pieza)), DispatcherPriority.Background);
+    }
 
     private void RehacerLista()
     {
@@ -1066,7 +1128,7 @@ public sealed class VentanaControl : Window
         motor.Problemas.TryGetValue(pieza.Id, out var problema);
         var grave = falta || problema?.Grave == true;
         var pasada = pieza.Pasada && !enPantalla;
-        var punto = pieza.Tipo == TipoPieza.Video && !enPantalla ? pieza.Posicion : null;
+        var punto = pieza.EsReproducible && !enPantalla ? pieza.Posicion : null;
 
         var indice = new TextBlock
         {
@@ -1088,7 +1150,7 @@ public sealed class VentanaControl : Window
         {
             interior = new TextBlock
             {
-                Text = grave ? "!" : pieza.Tipo == TipoPieza.Texto ? "Aa" : pieza.Tipo == TipoPieza.Video ? "▶" : "▣",
+                Text = grave ? "!" : pieza.Tipo switch { TipoPieza.Texto => "Aa", TipoPieza.Video => "▶", TipoPieza.YouTube => "YT", _ => "▣" },
                 Foreground = grave ? Paleta.Rojo : Paleta.Tenue,
                 FontSize = 13,
                 FontWeight = FontWeight.SemiBold,
@@ -1111,9 +1173,24 @@ public sealed class VentanaControl : Window
             Margin = new Thickness(0, 0, 10, 0),
         };
         ver.Click += (_, _) => Dialogos.Previa(this, motor, pieza);
-        ToolTip.SetTip(ver, pieza.Tipo == TipoPieza.Video
-            ? "Pasa el ratón por encima para recorrer el vídeo; púlsala para ver sus fotogramas en grande"
-            : "Ver esta pieza sin proyectarla");
+        if (pieza.Tipo == TipoPieza.Video)
+        {
+            ToolTip.SetTip(ver, "Pasa el ratón por encima para recorrer el vídeo; púlsala para ver sus fotogramas en grande");
+        }
+        else if (!grave && motor.MiniaturasDeLista.TryGetValue(pieza.Id, out var grande))
+        {
+            // Vista previa grande al pasar el ratón: imágenes, mensajes y enlaces de YouTube
+            var vista = new StackPanel { Spacing = 6 };
+            vista.Children.Add(new Image { Source = grande, Width = 320, Stretch = Stretch.Uniform });
+            vista.Children.Add(new TextBlock { Text = pieza.Nombre, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap, MaxWidth = 320 });
+            if (pieza.Tipo == TipoPieza.YouTube) vista.Children.Add(new TextBlock { Text = "YouTube · se proyecta con internet; puede llevar anuncios", FontSize = 11, Opacity = 0.75 });
+            ToolTip.SetTip(ver, vista);
+            ToolTip.SetShowDelay(ver, 250);
+        }
+        else
+        {
+            ToolTip.SetTip(ver, "Ver esta pieza sin proyectarla");
+        }
         if (pieza.Tipo == TipoPieza.Video && !grave)
         {
             // Recorrer: la miniatura enseña el fotograma que corresponde a la posición del ratón.
@@ -1158,12 +1235,22 @@ public sealed class VentanaControl : Window
         }
         menu.Items.Add(Entrada("Ver fotogramas", () => Dialogos.Previa(this, motor, pieza)));
         menu.Items.Add(Entrada(pieza.Tipo == TipoPieza.Texto ? "Editar el texto" : "Renombrar", async () => await Renombrar(pieza)));
-        if (pieza.Tipo != TipoPieza.Texto) menu.Items.Add(Entrada("Localizar archivo…", async () => await Localizar(pieza)));
-        if (pieza.Tipo == TipoPieza.Video)
+        if (pieza.EsArchivo) menu.Items.Add(Entrada("Localizar archivo…", async () => await Localizar(pieza)));
+        if (pieza.Tipo == TipoPieza.YouTube)
+        {
+            menu.Items.Add(Entrada("Abrir en YouTube (en el navegador)", async () =>
+            {
+                if (Launcher != null) await Launcher.LaunchUriAsync(new Uri(pieza.Ruta));
+            }));
+        }
+        if (pieza.EsReproducible)
         {
             menu.Items.Add(new Separator());
-            menu.Items.Add(Entrada(pieza.Subtitulos == null ? "Añadir subtítulos…" : "Cambiar subtítulos…", async () => await PedirSubtitulos(pieza)));
-            if (pieza.Subtitulos != null) menu.Items.Add(Entrada("Quitar subtítulos", () => motor.FijarSubtitulos(pieza, null)));
+            if (pieza.Tipo == TipoPieza.Video)
+            {
+                menu.Items.Add(Entrada(pieza.Subtitulos == null ? "Añadir subtítulos…" : "Cambiar subtítulos…", async () => await PedirSubtitulos(pieza)));
+                if (pieza.Subtitulos != null) menu.Items.Add(Entrada("Quitar subtítulos", () => motor.FijarSubtitulos(pieza, null)));
+            }
             menu.Items.Add(Entrada(pieza.Encadena == true ? "No lanzar la siguiente al terminar" : "Al terminar, lanzar sola la siguiente", () => motor.AlternarEncadenado(pieza)));
             if (enPantalla)
             {
@@ -1172,7 +1259,7 @@ public sealed class VentanaControl : Window
             }
             if (pieza.Inicio != null || pieza.Fin != null) menu.Items.Add(Entrada("Quitar el recorte", () => motor.QuitarRecorte(pieza)));
         }
-        if (pieza.Tipo != TipoPieza.Texto)
+        if (pieza.EsArchivo)
         {
             var submenu = new MenuItem { Header = "Encuadre" };
             void Opcion(string texto, Encuadre? valor)
@@ -1423,6 +1510,12 @@ public sealed class VentanaControl : Window
             case TipoPieza.Imagen:
                 texto = "Imagen fija" + (pieza.Encuadre == Encuadre.Llenar ? " · llenar" : "");
                 break;
+            case TipoPieza.YouTube:
+                texto = "YouTube · " + (pieza.Duracion is { } dy ? Formatos.Tiempo(dy) : "--:--") + " · necesita internet";
+                if (problema != null) texto += " · " + problema.Texto;
+                if (pieza.Inicio != null || pieza.Fin != null) texto += " · recortado";
+                if (pieza.Encadena == true) texto += " · sigue sola";
+                break;
             default:
                 texto = "Mensaje de texto";
                 break;
@@ -1508,6 +1601,7 @@ public sealed class VentanaControl : Window
             detalleSiguiente.Text = siguiente == null ? "" : siguiente.Tipo switch
             {
                 TipoPieza.Video => siguiente.Duracion is { } d ? Formatos.Tiempo(d) : "--:--",
+                TipoPieza.YouTube => "YouTube · " + (siguiente.Duracion is { } dy ? Formatos.Tiempo(dy) : "--:--"),
                 TipoPieza.Imagen => "Imagen",
                 _ => "Mensaje",
             };

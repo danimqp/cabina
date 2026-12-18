@@ -177,6 +177,50 @@ public static class Dialogos
         return await ventana.ShowDialog<string?>(propietaria);
     }
 
+    /// Pide un enlace de YouTube. Solo cierra con un enlace válido o al cancelar.
+    public static async Task<string?> PedirEnlaceYouTube(Window propietaria, string sugerido)
+    {
+        var ventana = Base("Añadir un vídeo de YouTube", 520);
+        var campo = new TextBox { Text = sugerido, FontSize = 14, Watermark = "https://www.youtube.com/watch?v=…" };
+        var error = new TextBlock { FontSize = 12, Foreground = Paleta.Rojo, TextWrapping = TextWrapping.Wrap, IsVisible = false };
+        var si = Boton("Añadir a la lista", Paleta.Lima, oscuro: true, grande: true);
+        var no = Boton("Cancelar", Paleta.Panel, grande: true);
+        si.IsDefault = true;
+        no.IsCancel = true;
+        si.Click += (_, _) =>
+        {
+            if (YouTube.Id(campo.Text) != null) ventana.Close(campo.Text!.Trim());
+            else
+            {
+                error.Text = "Eso no parece un enlace de un vídeo de YouTube. Cópialo desde la barra del navegador o desde «Compartir».";
+                error.IsVisible = true;
+            }
+        };
+        no.Click += (_, _) => ventana.Close(null);
+        var botones = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, HorizontalAlignment = HorizontalAlignment.Right };
+        botones.Children.Add(no);
+        botones.Children.Add(si);
+        var panel = new StackPanel { Margin = new Thickness(22), Spacing = 12 };
+        panel.Children.Add(new TextBlock { Text = "Añadir un vídeo de YouTube", FontSize = 17, FontWeight = FontWeight.Bold });
+        panel.Children.Add(new TextBlock
+        {
+            Text = "Pega el enlace del vídeo. Se proyecta con el reproductor oficial de YouTube, así que necesita internet durante toda la función y puede llevar anuncios. Si puedes conseguir el archivo del corto, es más seguro.",
+            FontSize = 13,
+            Foreground = Paleta.Tenue,
+            TextWrapping = TextWrapping.Wrap,
+        });
+        panel.Children.Add(campo);
+        panel.Children.Add(error);
+        panel.Children.Add(botones);
+        ventana.Content = panel;
+        ventana.Opened += (_, _) =>
+        {
+            campo.Focus();
+            campo.SelectAll();
+        };
+        return await ventana.ShowDialog<string?>(propietaria);
+    }
+
     public static async Task<string?> PedirTexto(Window propietaria, string titulo, string valor)
     {
         var ventana = Base(titulo, 460);
@@ -323,6 +367,8 @@ public static class Dialogos
         Oculta("Menú ··· de cada pieza", "Encuadre propio, subir y bajar (también se puede arrastrar), subtítulos .srt, empezar o terminar siempre en un punto, lanzar sola la siguiente y lanzar desde el principio.");
         Oculta("Botón «Seguir 12:34»", "Aparece cuando un vídeo se cortó: continúa donde se quedó. Para empezarlo de cero, usa el menú ···.");
         Oculta("Miniatura de cada pieza", "Pasa el ratón por encima para recorrer el vídeo. Púlsala para ver sus fotogramas en grande, su tamaño real y su duración, sin proyectarlo.");
+        Oculta("Vídeos de YouTube", "Añadir > Enlace de YouTube, o pega un enlace con Ctrl/⌘ + V. Se proyectan con el reproductor oficial: necesitan internet y pueden llevar anuncios.");
+        Oculta("Moverse por la lista", "Flechas ↑ ↓ para elegir pieza; con Alt (⌥ en Mac) la subes o la bajas. También puedes arrastrarlas con el ratón.");
         Oculta("Tira de fotogramas", "Al seleccionar un vídeo aparecen seis fotogramas debajo. Pulsa uno para lanzar el vídeo desde ese punto.");
         Oculta("Botón Ajustar proyección", "Imagen de prueba, pantalla de salida, encuadre (completa, llenar o quitar las bandas del archivo), tamaño, posición y márgenes.");
         Oculta("Botón Función", "Guardar y abrir funciones, y reunir todos los archivos en una carpeta para no depender de un USB.");
