@@ -197,6 +197,68 @@ public static class Pruebas
                     motor.FijarEncuadreGeneral(Encuadre.Completa);
                 }
 
+                // Presentación en PDF: diapositivas, avance, final y volver donde se quedó
+                var presentacion = motor.Piezas.FirstOrDefault(p => p.Tipo == TipoPieza.Presentacion);
+                if (presentacion == null)
+                {
+                    Anotar(false, "falta la presentación PDF de prueba");
+                }
+                else
+                {
+                    motor.Lanzar(presentacion);
+                    Anotar(await Hasta(() => motor.EnPresentacion && motor.TotalDiapositivas == 4, 10),
+                        $"presentación en pantalla: {motor.Diapositiva + 1} de {motor.TotalDiapositivas}");
+                    await Capturar("presentacion-1");
+                    motor.SiguienteDiapositiva();
+                    await Hasta(() => motor.Diapositiva == 1, 5);
+                    motor.SiguienteDiapositiva();
+                    await Hasta(() => motor.Diapositiva == 2, 5);
+                    Anotar(motor.Diapositiva == 2 && presentacion.Posicion == 2, "pasar diapositivas y recordar por dónde va");
+                    motor.AnteriorDiapositiva();
+                    Anotar(await Hasta(() => motor.Diapositiva == 1, 5), "volver a la anterior");
+                    motor.IrADiapositiva(3);
+                    await Hasta(() => motor.Diapositiva == 3, 5);
+                    motor.SiguienteDiapositiva();
+                    await Task.Delay(300);
+                    Anotar(motor.Diapositiva == 3 && motor.EnPresentacion && motor.Aviso?.Contains("última") == true, "en la última diapositiva avisa y no se sale");
+                    await Capturar("presentacion-4");
+                    motor.AlternarNegro();
+                    var negroPresentacion = motor.Negro;
+                    motor.AlternarNegro();
+                    Anotar(negroPresentacion && !motor.Negro && motor.EnPresentacion && motor.Diapositiva == 3, "negro sobre la presentación y vuelta");
+                    motor.VolverAlFondo();
+                    motor.Lanzar(presentacion, presentacion.Posicion);
+                    Anotar(await Hasta(() => motor.EnPresentacion && motor.Diapositiva == 3, 5), "al relanzarla sigue en la diapositiva donde se quedó");
+                    motor.OlvidarPosicion(presentacion);
+                    motor.VolverAlFondo();
+                    motor.PedirFotogramas(presentacion);
+                    Anotar(await Hasta(() => !motor.SacandoFotogramas.Contains(presentacion.Id) && motor.Fotogramas.GetValueOrDefault(presentacion.Id)?.Count == 4, 20),
+                        $"miniaturas de las diapositivas: {motor.Fotogramas.GetValueOrDefault(presentacion.Id)?.Count ?? 0}");
+                }
+
+                // PowerPoint: se convierte a PDF si hay Keynote, PowerPoint o LibreOffice
+                var pptx = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(carpeta).TrimEnd(Path.DirectorySeparatorChar))!, "extra", "05-diapositivas.pptx");
+                if (File.Exists(pptx))
+                {
+                    motor.Agregar(new[] { pptx });
+                    var powerpoint = motor.Piezas.LastOrDefault(p => p.Ruta == pptx);
+                    if (powerpoint != null)
+                    {
+                        await Hasta(() => !motor.Convirtiendo.Contains(powerpoint.Id) && motor.Problemas.GetValueOrDefault(powerpoint.Id)?.Texto != "Convirtiendo a PDF…", 200);
+                        var convertido = Presentaciones.PdfDe(powerpoint.Ruta);
+                        Escribir((convertido != null ? "OK    " : "AVISO ") + "PowerPoint convertido a PDF: "
+                                 + (convertido != null ? $"{Presentaciones.Paginas(convertido)} diapositivas · {motor.Nota}" : motor.Aviso ?? "sin programa para convertir"));
+                        if (convertido != null)
+                        {
+                            motor.Lanzar(powerpoint);
+                            Anotar(await Hasta(() => motor.EnPresentacion && motor.TotalDiapositivas == 3, 10), "PowerPoint en pantalla");
+                            await Capturar("powerpoint");
+                            motor.VolverAlFondo();
+                        }
+                        motor.Quitar(powerpoint);
+                    }
+                }
+
                 // Imagen de prueba y márgenes
                 motor.CambiarAjuste(a =>
                 {

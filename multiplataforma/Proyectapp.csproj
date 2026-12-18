@@ -21,6 +21,10 @@
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.13" />
     <PackageReference Include="Avalonia.Controls.WebView" Version="11.4.1" />
     <PackageReference Include="LibVLCSharp" Version="3.10.2" />
+    <!-- PDF: motor PDFium (el de Chrome), solo la biblioteca nativa; la app lo llama directamente. -->
+    <PackageReference Include="bblanchon.PDFium.Win32" Version="160.0.8193" />
+    <PackageReference Include="bblanchon.PDFium.macOS" Version="160.0.8193" />
+    <PackageReference Include="bblanchon.PDFium.Linux" Version="160.0.8193" />
     <PackageReference Include="LibVLCSharp.Avalonia" Version="3.10.2" />
   </ItemGroup>
   <!-- Windows: el motor VLC va dentro de la app. Solo 64 bits y sin los módulos de emisión por red. -->
