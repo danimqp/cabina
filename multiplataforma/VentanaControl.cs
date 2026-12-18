@@ -68,9 +68,10 @@ public sealed class VentanaControl : Window
     private readonly Image miniSiguiente = new() { Width = 64, Height = 36, Stretch = Stretch.Uniform, Margin = new Thickness(12, 0, 0, 0) };
     // Presentación en pantalla: diapositiva anterior y la que viene
     private readonly Button botonAnteriorDiapositiva = new();
-    private readonly Image miniDiapositiva = new() { Width = 96, Height = 54, Stretch = Stretch.Uniform, Margin = new Thickness(12, 0, 0, 0) };
-    private readonly TextBlock textoDiapositiva = new();
-    private readonly DockPanel filaDiapositiva = new() { IsVisible = false };
+    // Tira sobre la línea de tiempo: fotogramas del vídeo o diapositivas de la presentación en pantalla
+    private readonly Panel tiraLinea = new() { IsVisible = false, Margin = new Thickness(0, 0, 0, 6) };
+    private string firmaTira = "";
+    private readonly List<(Button Boton, double Desde, double Hasta)> cuadrosTira = new();
     private readonly TextBlock detalleSiguiente = new();
     private readonly Button botonSiguiente = new();
     // Sala
@@ -533,20 +534,11 @@ public sealed class VentanaControl : Window
         continuacion.Children.Add(detalleSiguiente);
         continuacion.Children.Add(nombreSiguiente);
 
-        var rotuloDiapositiva = Dialogos.Rotulo("SIGUIENTE DIAPOSITIVA");
-        rotuloDiapositiva.VerticalAlignment = VerticalAlignment.Center;
-        textoDiapositiva.FontSize = 14;
-        textoDiapositiva.VerticalAlignment = VerticalAlignment.Center;
-        textoDiapositiva.Margin = new Thickness(12, 0, 0, 0);
-        DockPanel.SetDock(rotuloDiapositiva, Dock.Left);
-        DockPanel.SetDock(miniDiapositiva, Dock.Left);
-        filaDiapositiva.Children.Add(rotuloDiapositiva);
-        filaDiapositiva.Children.Add(miniDiapositiva);
-        filaDiapositiva.Children.Add(textoDiapositiva);
 
         var panel = new StackPanel { Margin = new Thickness(20, 16), Spacing = 12 };
         panel.Children.Add(cabeza);
         var bloqueTiempo = new StackPanel();
+        bloqueTiempo.Children.Add(tiraLinea);
         bloqueTiempo.Children.Add(barra);
         bloqueTiempo.Children.Add(tiempos);
         panel.Children.Add(bloqueTiempo);
@@ -554,7 +546,6 @@ public sealed class VentanaControl : Window
         panel.Children.Add(botonNegro);
         panel.Children.Add(cajaMensaje);
         panel.Children.Add(new Border { Height = 1, Background = Paleta.Panel });
-        panel.Children.Add(filaDiapositiva);
         panel.Children.Add(continuacion);
         panel.Children.Add(new Border { Height = 1, Background = Paleta.Panel });
         panel.Children.Add(Sala());
@@ -1536,6 +1527,145 @@ public sealed class VentanaControl : Window
         motor.Lanzar(pieza, segundo);
     }
 
+    // =================== Tira sobre la línea de tiempo ===================
+
+    /// Encima de la barra: los fotogramas del vídeo en pantalla, repartidos a lo largo de su duración
+    /// (pulsar uno salta ahí), o todas las diapositivas de la presentación (pulsar una va a ella).
+    /// Se rehace solo cuando cambia la pieza o llegan fotogramas nuevos; el resto del tiempo solo se marca el actual.
+    private void RefrescarTira()
+    {
+        var pieza = motor.EnPantalla;
+        var deVideo = motor.EsVideo && !motor.EnWeb && pieza?.Tipo == TipoPieza.Video;
+        var deDiapositivas = motor.EnPresentacion && pieza != null;
+        if (pieza == null || !(deVideo || deDiapositivas))
+        {
+            if (tiraLinea.IsVisible) tiraLinea.IsVisible = false;
+            firmaTira = "";
+            cuadrosTira.Clear();
+            return;
+        }
+        if (!motor.Fotogramas.TryGetValue(pieza.Id, out var cuadros))
+        {
+            motor.PedirFotogramas(pieza);
+            motor.Fotogramas.TryGetValue(pieza.Id, out cuadros);
+        }
+        cuadros ??= new List<(double Segundo, Avalonia.Media.Imaging.Bitmap Imagen)>();
+        var firma = $"{pieza.Id}|{cuadros.Count}|{motor.Duracion:0}";
+        if (firma != firmaTira)
+        {
+            firmaTira = firma;
+            ConstruirTira(pieza, cuadros, deDiapositivas);
+        }
+        tiraLinea.IsVisible = true;
+
+        // Marca el cuadro de lo que se ve ahora
+        var ahora = deDiapositivas ? motor.Diapositiva : motor.Tiempo;
+        Button? actual = null;
+        foreach (var (boton, desde, hasta) in cuadrosTira)
+        {
+            var es = ahora >= desde && ahora < hasta;
+            var borde = es ? Paleta.Lima : Brushes.Transparent;
+            if (!ReferenceEquals(boton.BorderBrush, borde)) boton.BorderBrush = borde;
+            if (es) actual = boton;
+        }
+        if (deDiapositivas && actual != null && !ReferenceEquals(actual.Tag, "visto"))
+        {
+            foreach (var (boton, _, _) in cuadrosTira) boton.Tag = null;
+            actual.Tag = "visto";
+            actual.BringIntoView();
+        }
+    }
+
+    private void ConstruirTira(Pieza pieza, List<(double Segundo, Avalonia.Media.Imaging.Bitmap Imagen)> cuadros, bool deDiapositivas)
+    {
+        tiraLinea.Children.Clear();
+        cuadrosTira.Clear();
+        if (cuadros.Count == 0)
+        {
+            tiraLinea.Children.Add(new TextBlock
+            {
+                Text = deDiapositivas ? "Preparando diapositivas…" : "Sacando fotogramas…",
+                FontSize = 11,
+                Foreground = Paleta.Tenue,
+                Height = 20,
+            });
+            return;
+        }
+
+        Button Cuadro(Avalonia.Media.Imaging.Bitmap imagen, string? numero, double ancho, double alto, string ayuda, Action alPulsar)
+        {
+            var contenido = new Grid();
+            contenido.Children.Add(new Image { Source = imagen, Stretch = Stretch.Uniform });
+            if (numero != null)
+            {
+                contenido.Children.Add(new Border
+                {
+                    Background = Paleta.Tinta,
+                    Opacity = 0.85,
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    VerticalAlignment = VerticalAlignment.Bottom,
+                    Padding = new Thickness(4, 0),
+                    Child = new TextBlock { Text = numero, FontFamily = Paleta.Mono, FontSize = 10, Foreground = Paleta.Papel },
+                });
+            }
+            var boton = new Button
+            {
+                Width = ancho,
+                Height = alto,
+                Padding = new Thickness(0),
+                Margin = new Thickness(0, 0, 4, 0),
+                Background = Brushes.Black,
+                BorderBrush = Brushes.Transparent,
+                BorderThickness = new Thickness(2),
+                CornerRadius = new CornerRadius(3),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                VerticalContentAlignment = VerticalAlignment.Stretch,
+                Content = contenido,
+            };
+            ToolTip.SetTip(boton, ayuda);
+            boton.Click += (_, _) => alPulsar();
+            return boton;
+        }
+
+        if (deDiapositivas)
+        {
+            // Todas las diapositivas, en una fila que se desplaza
+            var fila = new StackPanel { Orientation = Orientation.Horizontal };
+            foreach (var (posicion, imagen) in cuadros)
+            {
+                var indice = (int)posicion;
+                var boton = Cuadro(imagen, (indice + 1).ToString(), 112, 64, $"Ir a la diapositiva {indice + 1}", () => motor.IrADiapositiva(indice));
+                cuadrosTira.Add((boton, indice, indice + 1));
+                fila.Children.Add(boton);
+            }
+            tiraLinea.Children.Add(new ScrollViewer
+            {
+                Content = fila,
+                HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+                VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+                Padding = new Thickness(0, 0, 0, 8),
+            });
+            return;
+        }
+
+        // Vídeo: los fotogramas ocupan el ancho de la barra, cada uno en su tramo de tiempo
+        var rejilla = new UniformGrid { Rows = 1, Columns = cuadros.Count };
+        var duracion = motor.Duracion > 0 ? motor.Duracion : pieza.Duracion ?? 0;
+        var tramo = duracion > 0 ? duracion / cuadros.Count : 0;
+        for (var i = 0; i < cuadros.Count; i++)
+        {
+            var (segundo, imagen) = cuadros[i];
+            var desde = tramo > 0 ? i * tramo : segundo;
+            var hasta = tramo > 0 ? (i + 1) * tramo : segundo + 1;
+            var destino = Math.Max(0, desde);
+            var boton = Cuadro(imagen, null, double.NaN, 54, $"Saltar a {Formatos.Tiempo(destino)}", () => motor.Buscar(destino));
+            cuadrosTira.Add((boton, desde, i == cuadros.Count - 1 ? double.MaxValue : hasta));
+            rejilla.Children.Add(boton);
+        }
+        tiraLinea.Children.Add(rejilla);
+    }
+
     // =================== Arrastrar dentro de la lista ===================
     // Se hace a mano (sin el arrastre del sistema) para no confundirlo con soltar archivos desde fuera.
 
@@ -1769,16 +1899,7 @@ public sealed class VentanaControl : Window
                 ToolTip.SetTip(botonPausa, "Barra espaciadora");
             }
             botonAnteriorDiapositiva.IsVisible = presentando;
-            filaDiapositiva.IsVisible = presentando;
-            if (presentando && motor.EnPantalla is { } enCurso)
-            {
-                var hay = motor.Diapositiva + 1 < motor.TotalDiapositivas;
-                textoDiapositiva.Text = hay ? $"{motor.Diapositiva + 2} de {motor.TotalDiapositivas}" : "Es la última";
-                Avalonia.Media.IImage? proxima = null;
-                if (hay && motor.Fotogramas.TryGetValue(enCurso.Id, out var diapos) && motor.Diapositiva + 1 < diapos.Count) proxima = diapos[motor.Diapositiva + 1].Imagen;
-                else if (hay) motor.PedirFotogramas(enCurso);
-                if (!ReferenceEquals(miniDiapositiva.Source, proxima)) miniDiapositiva.Source = proxima;
-            }
+            RefrescarTira();
             botonFondo.IsEnabled = motor.EsVideo || motor.EsImagen;
             var nivel = Math.Clamp(motor.VolumenActual, 0, 1);
             if (Math.Abs(volumen.Value - nivel) > 0.001) volumen.Value = nivel;

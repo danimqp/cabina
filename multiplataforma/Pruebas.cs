@@ -222,6 +222,9 @@ public static class Pruebas
                     await Task.Delay(300);
                     Anotar(motor.Diapositiva == 3 && motor.EnPresentacion && motor.Aviso?.Contains("última") == true, "en la última diapositiva avisa y no se sale");
                     await Capturar("presentacion-4");
+                    ventana.CerrarSalida();
+                    await Task.Delay(800);
+                    await Capturar("presentacion-control");
                     motor.AlternarNegro();
                     var negroPresentacion = motor.Negro;
                     motor.AlternarNegro();
